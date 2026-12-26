@@ -91,10 +91,11 @@ class Mow2ProtocolTest {
 
         val tamperedHeader = header.copyOf()
         tamperedHeader[8] = (tamperedHeader[8].toInt() xor 0x01).toByte()
-        cipher.init(Cipher.DECRYPT_MODE, key, IvParameterSpec(nonce))
-        cipher.updateAAD(tamperedHeader)
+        val tamperCipher = Cipher.getInstance(Mow2Protocol.CIPHER_ALGORITHM)
+        tamperCipher.init(Cipher.DECRYPT_MODE, key, IvParameterSpec(nonce))
+        tamperCipher.updateAAD(tamperedHeader)
         assertThrows(AEADBadTagException::class.java) {
-            cipher.doFinal(encrypted)
+            tamperCipher.doFinal(encrypted)
         }
     }
 
