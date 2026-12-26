@@ -36,6 +36,8 @@ jobs:
       - name: Determine next version
         id: version
         shell: bash
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
 
@@ -51,9 +53,12 @@ jobs:
             exit 0
           fi
 
-          if echo "${commit_log}" | grep -Eiq '\[skip release\]'; then
-            echo "should_release=false" >> "$GITHUB_OUTPUT"
-            exit 0
+          if [ "${GITHUB_EVENT_NAME}" != "workflow_dispatch" ]; then
+            head_commit="$(git log -1 --format='%s%n%b' HEAD)"
+            if echo "${head_commit}" | grep -Eiq '\[skip release\]'; then
+              echo "should_release=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
           fi
 
           bump_type="patch"
