@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer wireless arc -->
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M37,37.5 A24,24 0 0,1 71,37.5"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.8" />
+    <!-- Inner wireless arc -->
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M42.5,41.5 A16,16 0 0,1 65.5,41.5"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.6" />
+    <!-- Microphone capsule -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,43 C49.03,43 45,47.03 45,52 L45,59 C45,63.97 49.03,68 54,68 C58.97,68 63,63.97 63,59 L63,52 C63,47.03 58.97,43 54,43 Z" />
+    <!-- Stem -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M51,67.2 L57,67.2 L57,72.2 L51,72.2 Z" />
+    <!-- Base -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M41.5,72 C39.84,72 38.5,73.34 38.5,75 C38.5,76.66 39.84,78 41.5,78 L66.5,78 C68.16,78 69.5,76.66 69.5,75 C69.5,73.34 68.16,72 66.5,72 Z" />
+</vector>

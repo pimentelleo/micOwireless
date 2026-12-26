@@ -23,6 +23,19 @@ const _androidStreamServiceChannel = MethodChannel(
 );
 
 void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
+  SystemChrome.setSystemUIOverlayStyle(
+    const SystemUiOverlayStyle(
+      statusBarColor: Colors.transparent,
+      systemNavigationBarColor: Colors.transparent,
+      systemNavigationBarDividerColor: Colors.transparent,
+      statusBarIconBrightness: Brightness.light,
+      statusBarBrightness: Brightness.dark,
+      systemNavigationBarIconBrightness: Brightness.light,
+      systemNavigationBarContrastEnforced: false,
+    ),
+  );
   runApp(const MicOWirelessApp());
 }
 
@@ -91,7 +104,8 @@ class _StreamingTuningConfig {
   }
 }
 
-class _StreamControlPageState extends State<StreamControlPage> {
+class _StreamControlPageState extends State<StreamControlPage>
+    with WidgetsBindingObserver {
   final _recorder = AudioRecorder();
   final _targetIpController = TextEditingController(text: '192.168.1.100');
   final _portController = TextEditingController(text: '$_defaultPort');
@@ -105,6 +119,7 @@ class _StreamControlPageState extends State<StreamControlPage> {
   bool _isStreaming = false;
   bool _discovering = false;
   bool _secureMode = true;
+  bool _isIgnoringBatteryOptimizations = true;
   _StreamingTuningConfig _streamingTuning = const _StreamingTuningConfig(
     packetDurationMs: 20,
     channels: _defaultChannels,
@@ -120,10 +135,36 @@ class _StreamControlPageState extends State<StreamControlPage> {
   List<_DiscoveredDesktop> _discoveredDesktops = const [];
 
   @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _androidStreamServiceChannel.setMethodCallHandler((call) async {
+      if (call.method == 'onStateChanged' && call.arguments is Map) {
+        _applyNativeState(call.arguments as Map<Object?, Object?>);
+      }
+    });
+    if (Platform.isAndroid) {
+      unawaited(_syncNativeAndroidState());
+      unawaited(_refreshBatteryOptimizationStatus());
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && Platform.isAndroid) {
+      unawaited(_syncNativeAndroidState());
+      unawaited(_refreshBatteryOptimizationStatus());
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _androidStreamServiceChannel.setMethodCallHandler(null);
     _uptimeTimer?.cancel();
     _uptimeTimer = null;
-    unawaited(_stopAndroidKeepAliveService());
+    // Do NOT stop the native Android foreground service on dispose so streaming
+    // keeps running even if the user swipes the Activity out of Recents.
     _audioSubscription?.cancel();
     _udpSocket?.close();
     _recorder.dispose();
@@ -271,6 +312,52 @@ class _StreamControlPageState extends State<StreamControlPage> {
       return;
     }
 
+    if (Platform.isAndroid) {
+      final hasMicPermission = await _requestAndroidMicrophonePermission();
+      if (!hasMicPermission) {
+        if (!mounted) return;
+        setState(() => _errorMessage = 'Microphone permission is required.');
+        return;
+      }
+      await _requestAndroidNotificationPermission();
+      try {
+        final state = await _androidStreamServiceChannel
+            .invokeMethod<Map<Object?, Object?>>('startStream', {
+              'targetIp': ip.address,
+              'port': port,
+              'secureMode': _secureMode,
+              'pairCode': _secureMode ? pairCode : '',
+              'packetDurationMs': tuning.packetDurationMs,
+              'channels': tuning.channels,
+              'autoGain': tuning.autoGain,
+              'echoCancel': tuning.echoCancel,
+              'noiseSuppress': tuning.noiseSuppress,
+            });
+        if (!mounted) return;
+        if (state != null) {
+          _applyNativeState(state);
+        } else {
+          setState(() {
+            _isStreaming = true;
+            _statusMessage =
+                'Streaming to ${ip.address}:$port • ${tuning.packetDurationMs}ms packets • ${tuning.channels == 1 ? 'mono' : 'stereo'}';
+            _errorMessage = null;
+            _packetsSent = 0;
+            _streamingSince = DateTime.now();
+          });
+          _ensureUptimeTimer();
+        }
+      } catch (error) {
+        if (!mounted) return;
+        setState(() {
+          _errorMessage = 'Could not start streaming: $error';
+          _statusMessage = 'Ready to stream';
+          _isStreaming = false;
+        });
+      }
+      return;
+    }
+
     final hasPermission = await _recorder.hasPermission();
     if (!hasPermission) {
       setState(() => _errorMessage = 'Microphone permission is required.');
@@ -291,8 +378,8 @@ class _StreamControlPageState extends State<StreamControlPage> {
     final pendingBuilder = BytesBuilder(copy: false);
 
     try {
-      await _startAndroidKeepAliveService();
       final socket = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
+      final useVoiceProcessing = tuning.echoCancel || tuning.noiseSuppress;
       final stream = await _recorder.startStream(
         RecordConfig(
           encoder: AudioEncoder.pcm16bits,
@@ -301,15 +388,18 @@ class _StreamControlPageState extends State<StreamControlPage> {
           autoGain: tuning.autoGain,
           echoCancel: tuning.echoCancel,
           noiseSuppress: tuning.noiseSuppress,
+          androidConfig: AndroidRecordConfig(
+            audioSource: useVoiceProcessing
+                ? AndroidAudioSource.voiceCommunication
+                : AndroidAudioSource.mic,
+            audioManagerMode: useVoiceProcessing
+                ? AudioManagerMode.modeInCommunication
+                : AudioManagerMode.modeNormal,
+          ),
         ),
       );
 
-      _uptimeTimer?.cancel();
-      _uptimeTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-        if (mounted && _isStreaming) {
-          setState(() {});
-        }
-      });
+      _ensureUptimeTimer();
 
       setState(() {
         _udpSocket = socket;
@@ -392,7 +482,6 @@ class _StreamControlPageState extends State<StreamControlPage> {
       if (await _recorder.isRecording()) {
         await _recorder.stop();
       }
-      await _stopAndroidKeepAliveService();
       if (!mounted) return;
       setState(() {
         _errorMessage = 'Could not start streaming: $error';
@@ -403,15 +492,49 @@ class _StreamControlPageState extends State<StreamControlPage> {
   }
 
   Future<void> _stopStreaming() async {
+    _uptimeTimer?.cancel();
+    _uptimeTimer = null;
+
+    if (Platform.isAndroid) {
+      if (mounted) {
+        setState(() {
+          _isStreaming = false;
+          _statusMessage = 'Stopping stream...';
+        });
+      }
+      try {
+        final state = await _androidStreamServiceChannel
+            .invokeMethod<Map<Object?, Object?>>('stopStream');
+        if (!mounted) return;
+        if (state != null) {
+          _applyNativeState(state);
+        } else {
+          setState(() {
+            _isStreaming = false;
+            _statusMessage = 'Ready to stream';
+            _streamingSince = null;
+            _sessionId = 0;
+          });
+        }
+      } catch (error) {
+        if (!mounted) return;
+        setState(() {
+          _errorMessage = 'Could not stop streaming: $error';
+          _statusMessage = 'Ready to stream';
+          _isStreaming = false;
+          _streamingSince = null;
+          _sessionId = 0;
+        });
+      }
+      return;
+    }
+
     if (!_isStreaming &&
         _audioSubscription == null &&
         _udpSocket == null &&
         !(await _recorder.isRecording())) {
       return;
     }
-
-    _uptimeTimer?.cancel();
-    _uptimeTimer = null;
 
     if (mounted) {
       setState(() {
@@ -437,7 +560,6 @@ class _StreamControlPageState extends State<StreamControlPage> {
     if (await _recorder.isRecording()) {
       await _recorder.stop();
     }
-    await _stopAndroidKeepAliveService();
 
     if (!mounted) return;
     setState(() {
@@ -447,21 +569,126 @@ class _StreamControlPageState extends State<StreamControlPage> {
     });
   }
 
-  Future<void> _startAndroidKeepAliveService() async {
-    if (!Platform.isAndroid) {
+  void _ensureUptimeTimer() {
+    if (_uptimeTimer != null) {
       return;
     }
-    await _androidStreamServiceChannel.invokeMethod<void>('start');
+    _uptimeTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted && _isStreaming) {
+        setState(() {});
+      }
+    });
   }
 
-  Future<void> _stopAndroidKeepAliveService() async {
+  void _applyNativeState(Map<Object?, Object?> data) {
+    if (!mounted) return;
+    final streaming = data['isStreaming'] == true;
+    final packets = (data['packetsSent'] as num?)?.toInt() ?? 0;
+    final sessionId = (data['sessionId'] as num?)?.toInt() ?? 0;
+    final startedAtMs = (data['startedAtMs'] as num?)?.toInt() ?? 0;
+    final targetIp = data['targetIp']?.toString() ?? '';
+    final port = (data['port'] as num?)?.toInt() ?? _defaultPort;
+    final packetDurationMs = (data['packetDurationMs'] as num?)?.toInt() ?? 20;
+    final channels = (data['channels'] as num?)?.toInt() ?? 1;
+    final secureMode = data['secureMode'] == true;
+    final autoGain = data['autoGain'] == true;
+    final echoCancel = data['echoCancel'] == true;
+    final noiseSuppress = data['noiseSuppress'] == true;
+    final lastError = data['lastError']?.toString();
+
+    if (streaming) {
+      _ensureUptimeTimer();
+    } else {
+      _uptimeTimer?.cancel();
+      _uptimeTimer = null;
+    }
+
+    setState(() {
+      _isStreaming = streaming;
+      _packetsSent = packets;
+      _sessionId = streaming ? sessionId : 0;
+      _streamingSince = streaming && startedAtMs > 0
+          ? DateTime.fromMillisecondsSinceEpoch(startedAtMs)
+          : null;
+      _errorMessage = (lastError != null && lastError.isNotEmpty)
+          ? lastError
+          : null;
+      if (streaming) {
+        if (targetIp.isNotEmpty) {
+          _targetIpController.text = targetIp;
+          _portController.text = '$port';
+        }
+        _secureMode = secureMode;
+        _streamingTuning = _StreamingTuningConfig(
+          packetDurationMs: packetDurationMs,
+          channels: channels,
+          autoGain: autoGain,
+          echoCancel: echoCancel,
+          noiseSuppress: noiseSuppress,
+        );
+        _statusMessage =
+            'Streaming to $targetIp:$port • ${packetDurationMs}ms packets • ${channels == 1 ? 'mono' : 'stereo'}';
+      } else {
+        _statusMessage = 'Ready to stream';
+      }
+    });
+  }
+
+  Future<void> _syncNativeAndroidState() async {
+    try {
+      final state = await _androidStreamServiceChannel
+          .invokeMethod<Map<Object?, Object?>>('getState');
+      if (state != null) {
+        _applyNativeState(state);
+      }
+    } catch (_) {
+      // Ignore if native channel is unavailable (e.g. unit tests).
+    }
+  }
+
+  Future<bool> _requestAndroidMicrophonePermission() async {
+    try {
+      final granted = await _androidStreamServiceChannel.invokeMethod<bool>(
+        'requestMicrophonePermission',
+      );
+      return granted == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> _requestAndroidNotificationPermission() async {
     if (!Platform.isAndroid) {
       return;
     }
     try {
-      await _androidStreamServiceChannel.invokeMethod<void>('stop');
+      await _androidStreamServiceChannel.invokeMethod<bool>(
+        'requestNotificationPermission',
+      );
     } catch (_) {
-      // Stop should not block UI teardown.
+      // Non-blocking: streaming still runs even if notification permission is denied.
+    }
+  }
+
+  Future<void> _refreshBatteryOptimizationStatus() async {
+    try {
+      final ignoring = await _androidStreamServiceChannel.invokeMethod<bool>(
+        'isIgnoringBatteryOptimizations',
+      );
+      if (!mounted) return;
+      setState(() => _isIgnoringBatteryOptimizations = ignoring == true);
+    } catch (_) {
+      // Non-blocking.
+    }
+  }
+
+  Future<void> _openBatteryOptimizationSettings() async {
+    try {
+      await _androidStreamServiceChannel.invokeMethod<void>(
+        'openBatteryOptimizationSettings',
+      );
+    } catch (_) {
+      // Non-blocking.
     }
   }
 
@@ -722,6 +949,17 @@ class _StreamControlPageState extends State<StreamControlPage> {
                               ),
                             ),
                           ],
+                          if (Platform.isAndroid &&
+                              !_isIgnoringBatteryOptimizations) ...[
+                            const SizedBox(height: 12),
+                            OutlinedButton.icon(
+                              onPressed: _openBatteryOptimizationSettings,
+                              icon: const Icon(Icons.battery_saver_outlined),
+                              label: const Text(
+                                'Allow unrestricted battery (recommended)',
+                              ),
+                            ),
+                          ],
                         ],
                       ),
                     ),
@@ -926,7 +1164,10 @@ class _GlassCard extends StatelessWidget {
               ),
             ],
           ),
-          child: child,
+          child: Material(
+            type: MaterialType.transparency,
+            child: child,
+          ),
         ),
       ),
     );
