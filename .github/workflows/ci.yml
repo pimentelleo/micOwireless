@@ -49,7 +49,7 @@ jobs:
         run: cargo test
 
   mobile-checks:
-    name: Mobile checks (Flutter)
+    name: Mobile checks (Android Kotlin)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -61,24 +61,9 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Setup Flutter
-        uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-          cache: true
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
 
-      - name: Install mobile dependencies
+      - name: Run Android unit tests and compile debug APK
         working-directory: mobile
-        run: flutter pub get
-
-      - name: Analyze mobile code
-        working-directory: mobile
-        run: flutter analyze
-
-      - name: Test mobile app
-        working-directory: mobile
-        run: flutter test
-
-      - name: Build debug APK (compile Kotlin & resources)
-        working-directory: mobile
-        run: flutter build apk --debug
+        run: ./gradlew --no-daemon testDebugUnitTest assembleDebug

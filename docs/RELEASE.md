@@ -5,9 +5,9 @@
 Pushing to `main` triggers `.github/workflows/release.yml` to:
 
 1. Calculate next SemVer and monotonic Android `build_number` (`major * 10000 + minor * 100 + patch`) from commit messages.
-2. Run validation tests (`cargo test`, `flutter analyze`, `flutter test`).
+2. Run validation tests (`cargo test`, `./gradlew testDebugUnitTest`).
 3. Sync the release version into desktop manifests (`package.json`, `tauri.conf.json`, `Cargo.toml`) and build Windows installers (`.msi` and NSIS `.exe`) plus portable Windows ZIP (`.zip`).
-4. Build and sign Android release APK (`--build-name` + `--build-number`) using the repository release keystore, then verify it is not signed with `Android Debug`.
+4. Build and sign Android release APK (`-PversionName` + `-PversionCode`) using the repository release keystore, then verify it is not signed with `Android Debug`.
 5. Create tag `vX.Y.Z`.
 6. Generate `SHA256SUMS.txt` for all release binaries and publish everything to the matching GitHub Release.
 
@@ -32,7 +32,7 @@ Required GitHub Actions secrets:
 3. `ANDROID_KEY_ALIAS` - Key alias (`micowireless`).
 4. `ANDROID_KEY_PASSWORD` - Key password.
 
-For local release builds, you can either export `ANDROID_KEYSTORE_PATH`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD`, or create an untracked `mobile/android/key.properties` file with `storeFile`, `storePassword`, `keyAlias`, and `keyPassword`. Local builds without credentials fall back to the debug key unless `REQUIRE_RELEASE_SIGNING=true` is set.
+For local release builds, you can either export `ANDROID_KEYSTORE_PATH`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD`, or create an untracked `mobile/key.properties` file with `storeFile`, `storePassword`, `keyAlias`, and `keyPassword`. Local builds without credentials fall back to the debug key unless `REQUIRE_RELEASE_SIGNING=true` is set.
 
 Android release signing details:
 
@@ -80,16 +80,16 @@ Generated artifacts are in:
 - `desktop/src-tauri/target/release/bundle/`
 - `desktop/src-tauri/target/release/bundle/portable/` (portable ZIP)
 
-## Mobile release (Android example)
+## Mobile release (native Android Kotlin)
 
 ```powershell
 cd mobile
-puro -e stable flutter build apk --release
+.\gradlew.bat assembleRelease -PversionName=0.4.0 -PversionCode=400
 ```
 
 Generated artifact:
 
-- `mobile/build/app/outputs/flutter-apk/app-release.apk`
+- `mobile/app/build/outputs/apk/release/app-release.apk`
 
 ## Release checklist
 

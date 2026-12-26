@@ -1,9 +1,8 @@
-# Flutter
-mobile/.dart_tool/
+# Android (native Kotlin / Gradle)
+mobile/.gradle/
 mobile/build/
-mobile/.flutter-plugins
-mobile/.flutter-plugins-dependencies
-mobile/.packages
+mobile/app/build/
+mobile/local.properties
 
 # Node / Tauri
 desktop/node_modules/

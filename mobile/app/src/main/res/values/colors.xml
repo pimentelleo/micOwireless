@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="brand_primary">#4A61FF</color>
+    <color name="brand_primary_dark">#0D1B4C</color>
+    <color name="text_primary">#101935</color>
+    <color name="text_secondary">#32406D</color>
+    <color name="error_text">#B91C1C</color>
+    <color name="warn_text">#B45309</color>
+    <color name="chip_neutral_bg">#244A61FF</color>
+    <color name="chip_secure_bg">#264F46E5</color>
+    <color name="chip_secure_fg">#3730A3</color>
+    <color name="chip_warn_bg">#26B45309</color>
+    <color name="chip_warn_fg">#92400E</color>
+    <color name="live_chip_bg">#3322C55E</color>
+    <color name="live_chip_fg">#166534</color>
+    <color name="stop_bg">#DC2626</color>
+    <color name="stop_fg">#FFFFFF</color>
+</resources>

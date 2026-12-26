@@ -287,23 +287,12 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Setup Flutter
-        uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-          cache: true
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
 
-      - name: Install mobile dependencies
+      - name: Run Android unit tests
         working-directory: mobile
-        run: flutter pub get
-
-      - name: Analyze mobile code
-        working-directory: mobile
-        run: flutter analyze
-
-      - name: Test mobile app
-        working-directory: mobile
-        run: flutter test
+        run: ./gradlew --no-daemon testDebugUnitTest
 
       - name: Prepare Android release keystore
         shell: bash
@@ -331,18 +320,18 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: >-
-          flutter build apk --release
-          --build-name="${{ needs.prepare-version.outputs.release_version }}"
-          --build-number="${{ needs.prepare-version.outputs.build_number }}"
+          ./gradlew --no-daemon assembleRelease
+          -PversionName="${{ needs.prepare-version.outputs.release_version }}"
+          -PversionCode="${{ needs.prepare-version.outputs.build_number }}"
 
       - name: Rename release APK
-        run: cp mobile/build/app/outputs/flutter-apk/app-release.apk mobile/build/app/outputs/flutter-apk/micOwireless-mobile-${{ needs.prepare-version.outputs.release_tag }}.apk
+        run: cp mobile/app/build/outputs/apk/release/app-release.apk mobile/app/build/outputs/apk/release/micOwireless-mobile-${{ needs.prepare-version.outputs.release_tag }}.apk
 
       - name: Verify APK signing certificate
         shell: bash
         run: |
           set -euo pipefail
-          APK_PATH="mobile/build/app/outputs/flutter-apk/micOwireless-mobile-${{ needs.prepare-version.outputs.release_tag }}.apk"
+          APK_PATH="mobile/app/build/outputs/apk/release/micOwireless-mobile-${{ needs.prepare-version.outputs.release_tag }}.apk"
           APKSIGNER="$(find "${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
           if [ -n "${APKSIGNER}" ]; then
             CERT_INFO="$("${APKSIGNER}" verify --print-certs "${APK_PATH}")"
@@ -360,7 +349,7 @@ jobs:
         with:
           name: android-apk-${{ needs.prepare-version.outputs.release_tag }}
           if-no-files-found: error
-          path: mobile/build/app/outputs/flutter-apk/micOwireless-mobile-${{ needs.prepare-version.outputs.release_tag }}.apk
+          path: mobile/app/build/outputs/apk/release/micOwireless-mobile-${{ needs.prepare-version.outputs.release_tag }}.apk
 
   publish-release:
     name: Create tag and publish GitHub release

@@ -101,7 +101,7 @@ WebView2 is not bundled in the installer. If your environment does not have it, 
 
 ### Repository layout
 
-- `mobile/` - Flutter app (audio capture and stream sender)
+- `mobile/` - Native Kotlin Android app (Material 3 UI, foreground audio capture service, UDP discovery & stream sender)
 - `desktop/` - Tauri app (Rust receiver + React UI)
 
 ### Protocol
@@ -120,10 +120,10 @@ WebView2 is not bundled in the installer. If your environment does not have it, 
 2. [Rust (rustup, MSVC target)](https://rustup.rs/)
 3. [Visual Studio 2022 Build Tools (Desktop development with C++)](https://visualstudio.microsoft.com/visual-cpp-build-tools/)
 
-#### Mobile
+#### Mobile (native Android Kotlin)
 
-1. [Flutter SDK](https://docs.flutter.dev/get-started/install) (recommended via [Puro](https://puro.dev/))
-2. [Android Studio](https://developer.android.com/studio) / [Xcode](https://developer.apple.com/xcode/) as needed for target platform
+1. JDK 17+ (e.g., Temurin)
+2. Android SDK (API 36) / [Android Studio](https://developer.android.com/studio)
 
 ### Setup
 
@@ -135,15 +135,14 @@ npm install
 npm run tauri dev
 ```
 
-#### Mobile (using Puro)
+#### Mobile (native Android Kotlin)
 
 ```powershell
 cd mobile
-puro -e stable flutter pub get
-puro -e stable flutter run
+.\gradlew.bat testDebugUnitTest assembleDebug
 ```
 
-For release APK generation in this repository, `flutter-dev.bat` was used with configured `JAVA_HOME`, `ANDROID_HOME`, and `ANDROID_SDK_ROOT`.
+For signed release APK builds, pass `-PversionName=X.Y.Z -PversionCode=NNN` with the `ANDROID_KEYSTORE_*` environment variables (or `mobile/key.properties`).
 
 ### Development checks
 
@@ -151,8 +150,7 @@ For release APK generation in this repository, `flutter-dev.bat` was used with c
 
 ```powershell
 cd mobile
-puro -e stable flutter analyze
-puro -e stable flutter test
+.\gradlew.bat testDebugUnitTest assembleDebug
 ```
 
 #### Desktop frontend

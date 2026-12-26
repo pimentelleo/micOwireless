@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">MicOWireless</string>
+    <string name="header_title">micOwireless</string>
+    <string name="header_subtitle">Secure wireless microphone stream for your desktop.</string>
+    <string name="section_connection">Connection</string>
+    <string name="action_discover">Discover</string>
+    <string name="label_desktop_ip">Desktop IP Address</string>
+    <string name="label_udp_port">UDP Port</string>
+    <string name="label_discovered_desktops">Discovered desktops</string>
+    <string name="section_security">Security &amp; Pairing</string>
+    <string name="label_pair_code">Pair Code</string>
+    <string name="action_regenerate">Regenerate</string>
+    <string name="hint_secure_on">Audio packets are encrypted with ChaCha20-Poly1305 using this pairing code.</string>
+    <string name="hint_secure_off">Secure mode is OFF. Audio is sent without encryption.</string>
+    <string name="action_start_streaming">Start Streaming</string>
+    <string name="action_stop_streaming">Stop Streaming</string>
+    <string name="action_battery_unrestricted">Allow unrestricted battery (recommended)</string>
+    <string name="chip_live">Live</string>
+    <string name="chip_idle">Idle</string>
+    <string name="status_ready">Ready to stream</string>
+    <string name="status_stopping">Stopping stream…</string>
+    <string name="status_scanning">Scanning local network for desktops…</string>
+    <string name="status_no_desktop">No desktop found. Ensure desktop receiver is running first.</string>
+    <string name="section_lab">Streaming Lab (Experimental)</string>
+    <string name="label_packet_duration">Packet Duration</string>
+    <string name="label_channels">Channels</string>
+    <string name="label_mono">Mono</string>
+    <string name="label_stereo">Stereo</string>
+    <string name="label_agc">Automatic Gain Control (AGC)</string>
+    <string name="label_echo_cancel">Echo Cancellation</string>
+    <string name="label_noise_suppress">Noise Suppression</string>
+    <string name="hint_packet_duration">Use lower packet duration for less delay and higher values for smoother audio on unstable networks.</string>
+</resources>

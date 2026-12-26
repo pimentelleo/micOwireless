@@ -18,9 +18,7 @@ cargo check
 
 ```powershell
 cd mobile
-puro -e stable flutter pub get
-puro -e stable flutter analyze
-puro -e stable flutter test
+.\gradlew.bat testDebugUnitTest assembleDebug
 ```
 
 ## Pull request expectations

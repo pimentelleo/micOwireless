@@ -6,8 +6,8 @@
 | Discovery responder behavior | `cargo test` (`discovery_responder_replies`) | ✅ Pass |
 | Jitter/loss handling logic | `cargo test` (`jitter_buffer_drops_missing_packets`) | ✅ Pass |
 | Desktop production build | `npm run tauri build` | ✅ Pass |
-| Android production build | `flutter-dev.bat build apk --release` | ✅ Pass |
-| Mobile static checks and widget smoke test | `flutter analyze`, `flutter test` | ✅ Pass |
+| Android production build | `.\gradlew.bat assembleRelease` | ✅ Pass |
+| Mobile unit tests & debug compile | `.\gradlew.bat testDebugUnitTest assembleDebug` | ✅ Pass |
 | Physical phone -> Windows Wi-Fi session | Manual device run | ⏳ Pending operator run |
 
 ## Manual physical run checklist

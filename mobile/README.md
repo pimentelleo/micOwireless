@@ -1,17 +1,18 @@
-# micowireless_mobile
+# micOwireless Mobile (Android — Native Kotlin)
 
-A new Flutter project.
+100% native Kotlin Android sender app for **micOwireless**, built with Material 3 XML Views, AGP 9.0.1, Gradle 9.1.0, and a standalone `StreamForegroundService` that owns audio capture (`AudioRecord` + AEC/NS/AGC), `mow2` framing, `ChaCha20-Poly1305` encryption, and UDP transmission.
 
-## Getting Started
+## Requirements
 
-This project is a starting point for a Flutter application.
+- JDK 17+
+- Android SDK (API 36)
 
-A few resources to get you started if this is your first Flutter project:
+## Local commands
 
-- [Learn Flutter](https://docs.flutter.dev/get-started/learn-flutter)
-- [Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Flutter learning resources](https://docs.flutter.dev/reference/learning-resources)
+```powershell
+# Run unit tests + build debug APK
+.\gradlew.bat testDebugUnitTest assembleDebug
 
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+# Build release APK (R8 minified & resource-shrunk)
+.\gradlew.bat assembleRelease -PversionName=0.4.0 -PversionCode=400
+```
