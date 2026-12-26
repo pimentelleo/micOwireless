@@ -145,22 +145,22 @@ jobs:
             throw "RELEASE_VERSION is empty."
           }
 
-          node -e "
-            const fs = require('fs');
-            const version = process.env.RELEASE_VERSION;
-            for (const path of ['desktop/package.json', 'desktop/src-tauri/tauri.conf.json']) {
-              const data = JSON.parse(fs.readFileSync(path, 'utf8'));
-              data.version = version;
-              fs.writeFileSync(path, JSON.stringify(data, null, 2) + '\n', 'utf8');
-            }
-            const cargoPath = 'desktop/src-tauri/Cargo.toml';
-            const cargo = fs.readFileSync(cargoPath, 'utf8');
-            const updatedCargo = cargo.replace(/^version\s*=\s*\"[^\"]+\"/m, 'version = \"' + version + '\"');
-            if (cargo === updatedCargo && !cargo.includes('version = \"' + version + '\"')) {
-              throw new Error('Could not update version in ' + cargoPath);
-            }
-            fs.writeFileSync(cargoPath, updatedCargo, 'utf8');
-          "
+          $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+
+          foreach ($path in @("desktop/package.json", "desktop/src-tauri/tauri.conf.json")) {
+            $data = Get-Content -Path $path -Raw -Encoding UTF8 | ConvertFrom-Json
+            $data.version = $version
+            $json = ($data | ConvertTo-Json -Depth 10) + "`n"
+            [System.IO.File]::WriteAllText((Resolve-Path $path), $json, $utf8NoBom)
+          }
+
+          $cargoPath = Resolve-Path "desktop/src-tauri/Cargo.toml"
+          $cargo = [System.IO.File]::ReadAllText($cargoPath, $utf8NoBom)
+          $updatedCargo = [regex]::Replace($cargo, '(?m)^version\s*=\s*"[^"]+"', "version = `"$version`"", 1)
+          if ($cargo -eq $updatedCargo -and -not $cargo.Contains("version = `"$version`"")) {
+            throw "Could not update version in $cargoPath"
+          }
+          [System.IO.File]::WriteAllText($cargoPath, $updatedCargo, $utf8NoBom)
 
       - name: Build Windows installers
         working-directory: desktop

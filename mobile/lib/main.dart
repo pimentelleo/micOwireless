@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'dart:ui';
 
 import 'package:cryptography/cryptography.dart';
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:record/record.dart';
@@ -65,7 +66,7 @@ class _StreamingTuningConfig {
   final bool noiseSuppress;
 
   int get packetSamples =>
-      (((_defaultSampleRate * packetDurationMs) ~/ 1000).clamp(1, 100000) as int) *
+      ((_defaultSampleRate * packetDurationMs) ~/ 1000).clamp(1, 100000) *
       channels;
 
   int get packetBytes => packetSamples * 2;
@@ -737,7 +738,7 @@ class _StreamControlPageState extends State<StreamControlPage> {
                           ),
                           const SizedBox(height: 8),
                           DropdownButtonFormField<int>(
-                            value: _streamingTuning.packetDurationMs,
+                            initialValue: _streamingTuning.packetDurationMs,
                             decoration: const InputDecoration(
                               labelText: 'Packet Duration',
                               prefixIcon: Icon(Icons.timer_outlined),
@@ -763,7 +764,7 @@ class _StreamControlPageState extends State<StreamControlPage> {
                           ),
                           const SizedBox(height: 10),
                           DropdownButtonFormField<int>(
-                            value: _streamingTuning.channels,
+                            initialValue: _streamingTuning.channels,
                             decoration: const InputDecoration(
                               labelText: 'Channels',
                               prefixIcon: Icon(Icons.surround_sound_outlined),
