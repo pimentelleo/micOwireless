@@ -2,6 +2,21 @@
 
 Open-source wireless microphone system inspired by WoMIC, with glassmorphism UI and Material 3 design language.
 
+<p align="left">
+  <a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22dev.micowireless.micowireless_mobile%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2Fpimentelleo%2FmicOwireless%22%2C%22author%22%3A%22pimentelleo%22%2C%22name%22%3A%22MicOWireless%22%7D">
+    <img src="https://img.shields.io/badge/Obtainium-Load%20App%20(1--Tap)-6A1B9A?style=for-the-badge&logo=android&logoColor=white" alt="Open and Install in Obtainium" />
+  </a>
+  <a href="https://github.com/pimentelleo/micOwireless/releases/latest">
+    <img src="https://img.shields.io/badge/Android%20APK-Latest-2E7D32?style=for-the-badge&logo=android&logoColor=white" alt="Download Android APK" />
+  </a>
+  <a href="https://github.com/pimentelleo/micOwireless/releases/latest">
+    <img src="https://img.shields.io/badge/Windows%20Desktop-Latest-0078D4?style=for-the-badge&logo=windows&logoColor=white" alt="Download Windows Desktop" />
+  </a>
+  <a href="https://github.com/pimentelleo/micOwireless/releases/latest">
+    <img src="https://img.shields.io/badge/GitHub-Latest%20Release-24292F?style=for-the-badge&logo=github&logoColor=white" alt="Latest Release" />
+  </a>
+</p>
+
 ## What this app does
 
 - It is a single system that requires **both apps together**: Android (microphone sender) + Windows (audio receiver).
@@ -27,9 +42,11 @@ Get the latest binaries from GitHub Releases:
 
 #### Obtainium (recommended for Android auto-updates)
 
-[![Get it on Obtainium](assets/badge-obtainium.png)](https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22dev.micowireless.micowireless_mobile%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2Fpimentelleo%2FmicOwireless%22%2C%22author%22%3A%22pimentelleo%22%2C%22name%22%3A%22MicOWireless%22%2C%22additionalSettings%22%3A%22%7B%5C%22apkFilterRegEx%5C%22%3A%5C%22micOwireless-mobile-.%2A%5C%5C%5C%5C.apk%24%5C%22%7D%22%7D)
+- **Quick install:** [**Open & Install MicOWireless in Obtainium (1-tap)**](https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22dev.micowireless.micowireless_mobile%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2Fpimentelleo%2FmicOwireless%22%2C%22author%22%3A%22pimentelleo%22%2C%22name%22%3A%22MicOWireless%22%7D) — or add `https://github.com/pimentelleo/micOwireless` manually in Obtainium.
 
-- Tracks GitHub Releases from this repository using the `micOwireless-mobile-.*\.apk$` filter.
+[![Get it on Obtainium](assets/badge-obtainium.png)](https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22dev.micowireless.micowireless_mobile%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2Fpimentelleo%2FmicOwireless%22%2C%22author%22%3A%22pimentelleo%22%2C%22name%22%3A%22MicOWireless%22%7D)
+
+- Automatically tracks signed `.apk` releases from this GitHub repository.
 - Optional certificate pinning (SHA-256 fingerprint of the Android release signing certificate):
   `A4:B4:06:6D:A3:39:AA:5E:A1:8F:2E:B7:C4:5F:1D:E8:75:1B:E8:A6:DB:37:96:F9:DD:C3:B7:FB:82:8B:79:4D`
 - Reminder: **micOwireless Desktop on Windows is still required** alongside the Android app.
