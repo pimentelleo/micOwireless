@@ -19,9 +19,15 @@ object DesktopDiscovery {
         val secureRequired: Boolean,
     )
 
-    fun buildRequestPayload(): ByteArray =
-        """{"kind":"$DISCOVERY_REQUEST_KIND","protocol":"$PROTOCOL_NAME"}"""
-            .toByteArray(Charsets.UTF_8)
+    fun buildRequestPayload(deviceName: String? = null): ByteArray {
+        val cleanName = deviceName?.trim()?.take(64).orEmpty()
+        val json = if (cleanName.isNotEmpty()) {
+            """{"kind":"$DISCOVERY_REQUEST_KIND","protocol":"$PROTOCOL_NAME","deviceName":"${escapeJsonString(cleanName)}"}"""
+        } else {
+            """{"kind":"$DISCOVERY_REQUEST_KIND","protocol":"$PROTOCOL_NAME"}"""
+        }
+        return json.toByteArray(Charsets.UTF_8)
+    }
 
     fun parseResponse(jsonText: String, sourceIp: String): DiscoveredDesktop? {
         val trimmed = jsonText.trim()
@@ -53,7 +59,11 @@ object DesktopDiscovery {
         )
     }
 
-    fun discoverOnLan(audioPort: Int, timeoutMs: Int = 1800): List<DiscoveredDesktop> {
+    fun discoverOnLan(
+        audioPort: Int,
+        timeoutMs: Int = 1800,
+        deviceName: String? = null,
+    ): List<DiscoveredDesktop> {
         require(audioPort in 1..65534) {
             "Use a valid port between 1 and 65534."
         }
@@ -64,7 +74,7 @@ object DesktopDiscovery {
             socket.broadcast = true
             socket.soTimeout = 250
 
-            val request = buildRequestPayload()
+            val request = buildRequestPayload(deviceName)
             val broadcastAddr = InetAddress.getByName("255.255.255.255")
             socket.send(DatagramPacket(request, request.size, broadcastAddr, audioPort + DISCOVERY_PORT_OFFSET))
 
@@ -103,6 +113,25 @@ object DesktopDiscovery {
     private fun extractJsonBoolean(json: String, key: String): Boolean? {
         val pattern = Regex(""""${Regex.escape(key)}"\s*:\s*(true|false)\b""")
         return pattern.find(json)?.groupValues?.get(1)?.toBooleanStrictOrNull()
+    }
+
+    private fun escapeJsonString(raw: String): String = buildString(raw.length) {
+        for (c in raw) {
+            when (c) {
+                '"' -> append("\\\"")
+                '\\' -> append("\\\\")
+                '\b' -> append("\\b")
+                '\u000C' -> append("\\f")
+                '\n' -> append("\\n")
+                '\r' -> append("\\r")
+                '\t' -> append("\\t")
+                else -> if (c.code < 0x20) {
+                    append(String.format("\\u%04x", c.code))
+                } else {
+                    append(c)
+                }
+            }
+        }
     }
 
     private fun unescapeJsonString(raw: String): String {

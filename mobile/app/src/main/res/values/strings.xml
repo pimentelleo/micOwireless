@@ -15,6 +15,8 @@
     <string name="hint_secure_off">Secure mode is OFF. Audio is sent without encryption.</string>
     <string name="action_start_streaming">Start Streaming</string>
     <string name="action_stop_streaming">Stop Streaming</string>
+    <string name="action_refresh_mics">Refresh</string>
+    <string name="label_microphone">Microphone Input</string>
     <string name="action_battery_unrestricted">Allow unrestricted battery (recommended)</string>
     <string name="chip_live">Live</string>
     <string name="chip_idle">Idle</string>

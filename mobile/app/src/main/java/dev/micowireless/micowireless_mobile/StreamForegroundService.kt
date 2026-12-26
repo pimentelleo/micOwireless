@@ -58,6 +58,7 @@ class StreamForegroundService : Service() {
         val autoGain: Boolean,
         val echoCancel: Boolean,
         val noiseSuppress: Boolean,
+        val inputDeviceId: Int = AudioInputManager.AUTO_DEVICE_ID,
     ) {
         val sampleRate: Int get() = SAMPLE_RATE
         val packetSamples: Int
@@ -111,6 +112,7 @@ class StreamForegroundService : Service() {
         val sessionId: Long,
         val startedAtMs: Long,
         val config: StreamConfig?,
+        val activeInputName: String?,
         val lastError: String?,
     )
 
@@ -176,6 +178,7 @@ class StreamForegroundService : Service() {
         stopWorker()
         activeConfig = config
         lastError = null
+        activeInputName = null
         currentConfig = config
         packetsSent.set(0L)
         sessionId = generatePositiveSessionId()
@@ -212,6 +215,7 @@ class StreamForegroundService : Service() {
         if (isStreaming.getAndSet(false)) {
             sessionId = 0L
             startedAtMs = 0L
+            activeInputName = null
             notifyStateChanged()
         }
         super.onDestroy()
@@ -268,6 +272,8 @@ class StreamForegroundService : Service() {
         var socket: DatagramSocket? = null
         var audioManager: AudioManager? = null
         var previousAudioMode: Int? = null
+        var usedCommunicationDevice = false
+        var startedBluetoothSco = false
         var fatalError: String? = null
 
         try {
@@ -286,9 +292,13 @@ class StreamForegroundService : Service() {
             val targetAddress = InetAddress.getByName(config.targetIp)
             socket = DatagramSocket()
 
-            val useVoiceProcessing = config.echoCancel || config.noiseSuppress
+            audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            val selectedDevice = AudioInputManager.findDeviceById(audioManager, config.inputDeviceId)
+            val wantsBluetoothRoute = selectedDevice != null &&
+                AudioInputManager.isBluetoothInputType(selectedDevice.type)
+
+            val useVoiceProcessing = config.echoCancel || config.noiseSuppress || wantsBluetoothRoute
             if (useVoiceProcessing) {
-                audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
                 previousAudioMode = try {
                     audioManager?.mode
                 } catch (_: Exception) {
@@ -297,6 +307,21 @@ class StreamForegroundService : Service() {
                 try {
                     audioManager?.mode = AudioManager.MODE_IN_COMMUNICATION
                 } catch (_: Exception) {
+                }
+            }
+
+            if (wantsBluetoothRoute && audioManager != null) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    usedCommunicationDevice = runCatching {
+                        audioManager.setCommunicationDevice(selectedDevice)
+                    }.getOrDefault(false)
+                } else {
+                    @Suppress("DEPRECATION")
+                    runCatching {
+                        audioManager.startBluetoothSco()
+                        audioManager.isBluetoothScoOn = true
+                        startedBluetoothSco = true
+                    }
                 }
             }
 
@@ -337,6 +362,10 @@ class StreamForegroundService : Service() {
                 throw IllegalStateException("Could not initialize microphone capture.")
             }
 
+            if (selectedDevice != null) {
+                audioRecord.setPreferredDevice(selectedDevice)
+            }
+
             val audioSessionId = audioRecord.audioSessionId
             if (config.echoCancel && AcousticEchoCanceler.isAvailable()) {
                 echoCanceler = runCatching {
@@ -358,6 +387,10 @@ class StreamForegroundService : Service() {
             if (audioRecord.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
                 throw IllegalStateException("Microphone could not enter recording state.")
             }
+
+            activeInputName = AudioInputManager.describeDevice(audioRecord.routedDevice)
+                ?: AudioInputManager.describeDevice(selectedDevice)
+            notifyStateChanged()
 
             val pcmBuffer = ByteArray(config.packetBytes)
             var sequence = 0
@@ -417,6 +450,16 @@ class StreamForegroundService : Service() {
                 }
             }
             runCatching { socket?.close() }
+            if (usedCommunicationDevice && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                runCatching { audioManager?.clearCommunicationDevice() }
+            }
+            if (startedBluetoothSco) {
+                @Suppress("DEPRECATION")
+                runCatching {
+                    audioManager?.isBluetoothScoOn = false
+                    audioManager?.stopBluetoothSco()
+                }
+            }
             if (audioManager != null && previousAudioMode != null) {
                 runCatching { audioManager.mode = previousAudioMode }
             }
@@ -440,6 +483,7 @@ class StreamForegroundService : Service() {
         isStreaming.set(false)
         sessionId = 0L
         startedAtMs = 0L
+        activeInputName = null
         activeConfig = null
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         notifyStateChanged()
@@ -563,6 +607,7 @@ class StreamForegroundService : Service() {
         private const val EXTRA_AUTO_GAIN = "autoGain"
         private const val EXTRA_ECHO_CANCEL = "echoCancel"
         private const val EXTRA_NOISE_SUPPRESS = "noiseSuppress"
+        private const val EXTRA_INPUT_DEVICE_ID = "inputDeviceId"
         private const val PREF_WANT_STREAMING = "wantStreaming"
 
         private val mainHandler = Handler(Looper.getMainLooper())
@@ -582,6 +627,9 @@ class StreamForegroundService : Service() {
         private var currentConfig: StreamConfig? = null
 
         @Volatile
+        private var activeInputName: String? = null
+
+        @Volatile
         private var lastError: String? = null
 
         fun addStateListener(listener: StateListener) {
@@ -598,6 +646,7 @@ class StreamForegroundService : Service() {
             sessionId = sessionId,
             startedAtMs = startedAtMs,
             config = currentConfig,
+            activeInputName = activeInputName,
             lastError = lastError,
         )
 
@@ -627,6 +676,7 @@ class StreamForegroundService : Service() {
                 putExtra(EXTRA_AUTO_GAIN, config.autoGain)
                 putExtra(EXTRA_ECHO_CANCEL, config.echoCancel)
                 putExtra(EXTRA_NOISE_SUPPRESS, config.noiseSuppress)
+                putExtra(EXTRA_INPUT_DEVICE_ID, config.inputDeviceId)
             }
             ContextCompat.startForegroundService(context, intent)
         }
@@ -656,6 +706,7 @@ class StreamForegroundService : Service() {
                 autoGain = intent.getBooleanExtra(EXTRA_AUTO_GAIN, true),
                 echoCancel = intent.getBooleanExtra(EXTRA_ECHO_CANCEL, true),
                 noiseSuppress = intent.getBooleanExtra(EXTRA_NOISE_SUPPRESS, true),
+                inputDeviceId = intent.getIntExtra(EXTRA_INPUT_DEVICE_ID, AudioInputManager.AUTO_DEVICE_ID),
             )
             return if (config.validateError() == null) config else null
         }
@@ -673,6 +724,7 @@ class StreamForegroundService : Service() {
                 .putBoolean(EXTRA_AUTO_GAIN, config.autoGain)
                 .putBoolean(EXTRA_ECHO_CANCEL, config.echoCancel)
                 .putBoolean(EXTRA_NOISE_SUPPRESS, config.noiseSuppress)
+                .putInt(EXTRA_INPUT_DEVICE_ID, config.inputDeviceId)
                 .apply()
         }
 
@@ -689,6 +741,7 @@ class StreamForegroundService : Service() {
                 autoGain = prefs.getBoolean(EXTRA_AUTO_GAIN, true),
                 echoCancel = prefs.getBoolean(EXTRA_ECHO_CANCEL, true),
                 noiseSuppress = prefs.getBoolean(EXTRA_NOISE_SUPPRESS, true),
+                inputDeviceId = prefs.getInt(EXTRA_INPUT_DEVICE_ID, AudioInputManager.AUTO_DEVICE_ID),
             )
             return if (config.validateError() == null) config else null
         }

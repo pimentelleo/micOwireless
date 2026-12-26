@@ -162,8 +162,20 @@ jobs:
           }
           [System.IO.File]::WriteAllText($cargoPath, $updatedCargo, $utf8NoBom)
 
+      - name: Verify Tauri updater signing secret
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
+            throw "Missing required secret TAURI_SIGNING_PRIVATE_KEY for desktop auto-updater artifacts."
+          }
+
       - name: Build Windows installers
         working-directory: desktop
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: npm run tauri build
 
       - name: Check Windows code-signing configuration
@@ -230,6 +242,79 @@ jobs:
             }
           }
 
+      - name: Re-sign updater artifacts after Authenticode signing
+        if: steps.codesign.outputs.enabled == 'true'
+        working-directory: desktop
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          $keyPath = Join-Path $env:RUNNER_TEMP "tauri-updater.key"
+          [IO.File]::WriteAllText($keyPath, $env:TAURI_SIGNING_PRIVATE_KEY, [System.Text.UTF8Encoding]::new($false))
+          $targets = @(
+            "src-tauri/target/release/bundle/msi/*.msi",
+            "src-tauri/target/release/bundle/nsis/*-setup.exe"
+          )
+          $files = Get-ChildItem -Path $targets -File
+          foreach ($file in $files) {
+            & npx tauri signer sign -f $keyPath -p $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD $file.FullName
+            if ($LASTEXITCODE -ne 0) {
+              throw "Updater re-signing failed for $($file.FullName)."
+            }
+          }
+
+      - name: Generate Tauri updater latest.json
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ needs.prepare-version.outputs.release_version }}
+          RELEASE_TAG: ${{ needs.prepare-version.outputs.release_tag }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $repo = "pimentelleo/micOwireless"
+          $bundleDir = "desktop/src-tauri/target/release/bundle"
+          $nsisExe = Get-ChildItem -Path "$bundleDir/nsis/*-setup.exe" -File | Select-Object -First 1
+          $msiFile = Get-ChildItem -Path "$bundleDir/msi/*.msi" -File | Select-Object -First 1
+
+          if (-not $nsisExe -or -not (Test-Path "$($nsisExe.FullName).sig")) {
+            throw "Missing NSIS installer or .sig file for updater manifest."
+          }
+          if (-not $msiFile -or -not (Test-Path "$($msiFile.FullName).sig")) {
+            throw "Missing MSI installer or .sig file for updater manifest."
+          }
+
+          $nsisName = $nsisExe.Name -replace ' ', '.'
+          $msiName = $msiFile.Name -replace ' ', '.'
+          $nsisSig = (Get-Content -Path "$($nsisExe.FullName).sig" -Raw).Trim()
+          $msiSig = (Get-Content -Path "$($msiFile.FullName).sig" -Raw).Trim()
+          $baseUrl = "https://github.com/$repo/releases/download/$($env:RELEASE_TAG)"
+
+          $manifest = [ordered]@{
+            version  = $env:RELEASE_VERSION
+            notes    = "micOwireless Desktop $($env:RELEASE_TAG)"
+            pub_date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+            platforms = [ordered]@{
+              "windows-x86_64" = [ordered]@{
+                signature = $nsisSig
+                url       = "$baseUrl/$nsisName"
+              }
+              "windows-x86_64-nsis" = [ordered]@{
+                signature = $nsisSig
+                url       = "$baseUrl/$nsisName"
+              }
+              "windows-x86_64-msi" = [ordered]@{
+                signature = $msiSig
+                url       = "$baseUrl/$msiName"
+              }
+            }
+          }
+
+          $outPath = Join-Path $bundleDir "latest.json"
+          $json = ($manifest | ConvertTo-Json -Depth 6) + "`n"
+          [System.IO.File]::WriteAllText((Resolve-Path $bundleDir).Path + "\latest.json", $json, [System.Text.UTF8Encoding]::new($false))
+          Write-Host "Generated $outPath"
+          Get-Content $outPath
+
       - name: Package portable desktop ZIP
         shell: pwsh
         env:
@@ -269,8 +354,11 @@ jobs:
           if-no-files-found: error
           path: |
             desktop/src-tauri/target/release/bundle/msi/*.msi
+            desktop/src-tauri/target/release/bundle/msi/*.msi.sig
             desktop/src-tauri/target/release/bundle/nsis/*.exe
+            desktop/src-tauri/target/release/bundle/nsis/*.exe.sig
             desktop/src-tauri/target/release/bundle/portable/*.zip
+            desktop/src-tauri/target/release/bundle/latest.json
 
   build-android:
     name: Build Android APK
@@ -414,5 +502,6 @@ jobs:
             release-assets/windows/**/*.msi
             release-assets/windows/**/*.exe
             release-assets/windows/**/*.zip
+            release-assets/windows/**/latest.json
             release-assets/mobile/**/*.apk
             release-assets/SHA256SUMS.txt

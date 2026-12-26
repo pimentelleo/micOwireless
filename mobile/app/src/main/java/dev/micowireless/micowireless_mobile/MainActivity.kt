@@ -7,6 +7,9 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Color
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -17,6 +20,8 @@ import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.View
+import android.widget.ArrayAdapter
+import android.widget.AutoCompleteTextView
 import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.activity.SystemBarStyle
@@ -54,12 +59,16 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
     private lateinit var btnRegenerateCode: MaterialButton
     private lateinit var tvSecurityHint: TextView
 
+    private lateinit var tilMicInput: View
+    private lateinit var dropdownMicInput: AutoCompleteTextView
+    private lateinit var btnRefreshMics: MaterialButton
     private lateinit var btnToggleStream: MaterialButton
     private lateinit var chipLiveState: Chip
     private lateinit var chipPacketsSent: Chip
     private lateinit var chipStreamFormat: Chip
     private lateinit var chipUptime: Chip
     private lateinit var chipEncryption: Chip
+    private lateinit var chipActiveMic: Chip
     private lateinit var tvStatusMessage: TextView
     private lateinit var tvSessionId: TextView
     private lateinit var tvErrorMessage: TextView
@@ -80,6 +89,18 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
     private var discovering = false
     private var pendingStartConfig: StreamForegroundService.StreamConfig? = null
     private var hydrating = false
+    private var micOptions: List<AudioInputManager.MicOption> = emptyList()
+    private var audioManager: AudioManager? = null
+
+    private val audioDeviceCallback = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+            refreshMicrophoneList()
+        }
+
+        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+            refreshMicrophoneList()
+        }
+    }
 
     private val uptimeRunnable = object : Runnable {
         override fun run() {
@@ -111,6 +132,12 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
         // Non-blocking: foreground service continues even if notification permission is denied.
     }
 
+    private val bluetoothPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) {
+        refreshMicrophoneList()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
@@ -120,9 +147,11 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
         setContentView(R.layout.activity_main)
 
         prefs = AppPrefs(this)
+        audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         bindViews()
         applyEdgeToEdgeInsets()
         hydrateFromPrefs()
+        refreshMicrophoneList()
         setupListeners()
         applyStatus(StreamForegroundService.currentStatus())
         refreshBatteryOptimizationButton()
@@ -131,6 +160,8 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
     override fun onStart() {
         super.onStart()
         StreamForegroundService.addStateListener(this)
+        audioManager?.registerAudioDeviceCallback(audioDeviceCallback, mainHandler)
+        refreshMicrophoneList()
         applyStatus(StreamForegroundService.currentStatus())
     }
 
@@ -140,6 +171,7 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
     }
 
     override fun onStop() {
+        audioManager?.unregisterAudioDeviceCallback(audioDeviceCallback)
         StreamForegroundService.removeStateListener(this)
         mainHandler.removeCallbacks(uptimeRunnable)
         super.onStop()
@@ -170,12 +202,16 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
         btnRegenerateCode = findViewById(R.id.btnRegenerateCode)
         tvSecurityHint = findViewById(R.id.tvSecurityHint)
 
+        tilMicInput = findViewById(R.id.tilMicInput)
+        dropdownMicInput = findViewById(R.id.dropdownMicInput)
+        btnRefreshMics = findViewById(R.id.btnRefreshMics)
         btnToggleStream = findViewById(R.id.btnToggleStream)
         chipLiveState = findViewById(R.id.chipLiveState)
         chipPacketsSent = findViewById(R.id.chipPacketsSent)
         chipStreamFormat = findViewById(R.id.chipStreamFormat)
         chipUptime = findViewById(R.id.chipUptime)
         chipEncryption = findViewById(R.id.chipEncryption)
+        chipActiveMic = findViewById(R.id.chipActiveMic)
         tvStatusMessage = findViewById(R.id.tvStatusMessage)
         tvSessionId = findViewById(R.id.tvSessionId)
         tvErrorMessage = findViewById(R.id.tvErrorMessage)
@@ -230,6 +266,17 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
 
     private fun setupListeners() {
         btnDiscover.setOnClickListener { discoverDesktops() }
+        btnRefreshMics.setOnClickListener {
+            maybeRequestBluetoothPermission()
+            refreshMicrophoneList()
+        }
+        dropdownMicInput.setOnItemClickListener { _, _, position, _ ->
+            val selected = micOptions.getOrNull(position) ?: return@setOnItemClickListener
+            prefs.inputDeviceId = selected.id
+            if (selected.isBluetooth) {
+                maybeRequestBluetoothPermission()
+            }
+        }
 
         etTargetIp.addTextChangedListener(SimpleTextWatcher { value ->
             if (!hydrating) prefs.targetIp = value
@@ -304,6 +351,7 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
             autoGain = swAutoGain.isChecked,
             echoCancel = swEchoCancel.isChecked,
             noiseSuppress = swNoiseSuppress.isChecked,
+            inputDeviceId = prefs.inputDeviceId,
         )
     }
 
@@ -347,6 +395,43 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
         }
     }
 
+    private fun maybeRequestBluetoothPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            bluetoothPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+        }
+    }
+
+    private fun refreshMicrophoneList() {
+        val options = AudioInputManager.listMicrophones(this)
+        micOptions = options
+        val adapter = ArrayAdapter(
+            this,
+            android.R.layout.simple_dropdown_item_1line,
+            options,
+        )
+        dropdownMicInput.setAdapter(adapter)
+
+        val savedId = prefs.inputDeviceId
+        val selected = options.firstOrNull { it.id == savedId } ?: options.first()
+        if (selected.id != savedId && savedId != AudioInputManager.AUTO_DEVICE_ID) {
+            prefs.inputDeviceId = selected.id
+        }
+        dropdownMicInput.setText(selected.label, false)
+    }
+
+    private fun friendlyDeviceName(): String {
+        val manufacturer = Build.MANUFACTURER.orEmpty().trim()
+        val model = Build.MODEL.orEmpty().trim()
+        return when {
+            model.isEmpty() -> manufacturer.ifEmpty { "Android phone" }
+            manufacturer.isEmpty() || model.startsWith(manufacturer, ignoreCase = true) -> model
+            else -> "${manufacturer.replaceFirstChar { it.uppercaseChar() }} $model"
+        }
+    }
+
     private fun launchNativeStream(config: StreamForegroundService.StreamConfig) {
         try {
             StreamForegroundService.startStream(this, config)
@@ -379,7 +464,9 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
         tvStatusMessage.text = getString(R.string.status_scanning)
 
         discoveryExecutor.execute {
-            val result = runCatching { DesktopDiscovery.discoverOnLan(port) }
+            val result = runCatching {
+                DesktopDiscovery.discoverOnLan(port, deviceName = friendlyDeviceName())
+            }
             mainHandler.post {
                 discovering = false
                 btnDiscover.isEnabled = !currentStatus.isStreaming
@@ -447,6 +534,9 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
         // Toggle inputs while live
         val editable = !streaming
         btnDiscover.isEnabled = editable && !discovering
+        tilMicInput.isEnabled = editable
+        dropdownMicInput.isEnabled = editable
+        btnRefreshMics.isEnabled = editable
         etTargetIp.isEnabled = editable
         etPort.isEnabled = editable
         swSecureMode.isEnabled = editable
@@ -481,6 +571,13 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
             tvSessionId.visibility = if (status.sessionId != 0L) View.VISIBLE else View.GONE
             tvSessionId.text = "Session ID: ${status.sessionId}"
 
+            if (!status.activeInputName.isNullOrBlank()) {
+                chipActiveMic.visibility = View.VISIBLE
+                chipActiveMic.text = "Mic: ${status.activeInputName}"
+            } else {
+                chipActiveMic.visibility = View.GONE
+            }
+
             mainHandler.removeCallbacks(uptimeRunnable)
             mainHandler.post(uptimeRunnable)
         } else {
@@ -500,6 +597,7 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
                 tvStatusMessage.text = getString(R.string.status_ready)
             }
             tvSessionId.visibility = View.GONE
+            chipActiveMic.visibility = View.GONE
             mainHandler.removeCallbacks(uptimeRunnable)
             chipUptime.text = "Uptime: 0s"
         }

@@ -4,12 +4,12 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, StreamConfig};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::net::{IpAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const DEFAULT_MAX_BUFFER_SAMPLES: usize = 240_000;
 const MIN_BUFFER_SAMPLES: usize = 4_800;
@@ -32,6 +32,20 @@ const MIN_JITTER_MAX_PENDING_PACKETS: usize = 4;
 const MAX_JITTER_MAX_PENDING_PACKETS: usize = 256;
 const DEFAULT_PACKET_SAMPLES: usize = 480;
 
+const CONNECTED_TIMEOUT: Duration = Duration::from_secs(3);
+
+#[derive(Clone)]
+struct ConnectedClientState {
+    ip: String,
+    source_port: u16,
+    device_name: Option<String>,
+    session_id: u64,
+    sample_rate: u32,
+    channels: u16,
+    encrypted: bool,
+    last_packet_at: Instant,
+}
+
 #[derive(Default)]
 struct RuntimeMetrics {
     packets_received: AtomicUsize,
@@ -39,6 +53,9 @@ struct RuntimeMetrics {
     dropped_samples: AtomicUsize,
     decrypt_failures: AtomicUsize,
     parse_errors: AtomicUsize,
+    discovery_requests: AtomicUsize,
+    known_device_names: Mutex<HashMap<String, String>>,
+    connected_client: Mutex<Option<ConnectedClientState>>,
     last_error: Mutex<Option<String>>,
 }
 
@@ -114,6 +131,20 @@ impl ReceiverTuning {
     }
 }
 
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct ConnectedPhone {
+    connected: bool,
+    ip: String,
+    source_port: u16,
+    device_name: Option<String>,
+    session_id: String,
+    sample_rate: u32,
+    channels: u16,
+    encrypted: bool,
+    last_seen_ms: u64,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ReceiverStatus {
@@ -123,13 +154,32 @@ struct ReceiverStatus {
     dropped_samples: usize,
     decrypt_failures: usize,
     parse_errors: usize,
+    discovery_requests: usize,
+    connected_phone: Option<ConnectedPhone>,
     last_error: Option<String>,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FirewallStatus {
+    status: String,
+    network_category: String,
+    firewall_enabled: bool,
+    has_allow_rule: bool,
+    has_block_rule: bool,
+    audio_port: u16,
+    discovery_port: u16,
+    summary: String,
+    fix_command: String,
+}
+
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct DiscoveryRequest {
     kind: String,
     protocol: String,
+    #[serde(default)]
+    device_name: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -152,7 +202,9 @@ enum PacketError {
 struct StreamPacket {
     sequence: u32,
     session_id: u64,
+    sample_rate: u32,
     channels: u16,
+    encrypted: bool,
     samples: Vec<f32>,
 }
 
@@ -307,6 +359,14 @@ fn list_output_devices() -> Result<Vec<String>, String> {
 }
 
 #[tauri::command]
+fn is_portable_mode() -> bool {
+    std::env::current_exe()
+        .ok()
+        .and_then(|path| path.parent().map(|dir| dir.join("PORTABLE.txt").exists()))
+        .unwrap_or(false)
+}
+
+#[tauri::command]
 fn list_local_ipv4() -> Vec<String> {
     list_local_ipv4_internal()
 }
@@ -422,9 +482,12 @@ fn start_receiver(
     let discovery_port_config = config.port;
     let discovery_secure = config.secure_mode;
     let discovery_worker = thread::spawn(move || {
-        if let Err(error) =
-            run_discovery_responder(discovery_stop, discovery_port_config, discovery_secure)
-        {
+        if let Err(error) = run_discovery_responder(
+            discovery_stop,
+            discovery_port_config,
+            discovery_secure,
+            discovery_metrics.clone(),
+        ) {
             set_last_error(&discovery_metrics, error);
         }
     });
@@ -490,6 +553,26 @@ fn receiver_status(state: tauri::State<AppState>) -> Result<ReceiverStatus, Stri
             .lock()
             .ok()
             .and_then(|value| value.clone());
+        let connected_phone = runtime
+            .metrics
+            .connected_client
+            .lock()
+            .ok()
+            .and_then(|value| value.clone())
+            .map(|client| {
+                let elapsed = client.last_packet_at.elapsed();
+                ConnectedPhone {
+                    connected: alive && elapsed <= CONNECTED_TIMEOUT,
+                    ip: client.ip,
+                    source_port: client.source_port,
+                    device_name: client.device_name,
+                    session_id: client.session_id.to_string(),
+                    sample_rate: client.sample_rate,
+                    channels: client.channels,
+                    encrypted: client.encrypted,
+                    last_seen_ms: elapsed.as_millis() as u64,
+                }
+            });
         Ok(ReceiverStatus {
             running: alive,
             packets_received: runtime.metrics.packets_received.load(Ordering::Relaxed),
@@ -497,6 +580,8 @@ fn receiver_status(state: tauri::State<AppState>) -> Result<ReceiverStatus, Stri
             dropped_samples: runtime.metrics.dropped_samples.load(Ordering::Relaxed),
             decrypt_failures: runtime.metrics.decrypt_failures.load(Ordering::Relaxed),
             parse_errors: runtime.metrics.parse_errors.load(Ordering::Relaxed),
+            discovery_requests: runtime.metrics.discovery_requests.load(Ordering::Relaxed),
+            connected_phone,
             last_error,
         })
     } else {
@@ -512,9 +597,283 @@ fn receiver_status(state: tauri::State<AppState>) -> Result<ReceiverStatus, Stri
             dropped_samples: 0,
             decrypt_failures: 0,
             parse_errors: 0,
+            discovery_requests: 0,
+            connected_phone: None,
             last_error,
         })
     }
+}
+
+#[tauri::command]
+async fn check_firewall_status(port: u16) -> Result<FirewallStatus, String> {
+    if port == 0 || port == u16::MAX {
+        return Err(String::from("Port must be between 1 and 65534."));
+    }
+    tauri::async_runtime::spawn_blocking(move || check_firewall_status_sync(port))
+        .await
+        .map_err(|error| format!("Firewall check task failed: {error}"))?
+}
+
+#[tauri::command]
+async fn configure_windows_firewall(port: u16) -> Result<FirewallStatus, String> {
+    if port == 0 || port == u16::MAX {
+        return Err(String::from("Port must be between 1 and 65534."));
+    }
+    tauri::async_runtime::spawn_blocking(move || configure_windows_firewall_sync(port))
+        .await
+        .map_err(|error| format!("Firewall configuration task failed: {error}"))?
+}
+
+fn build_firewall_fix_command(audio_port: u16, discovery_port: u16) -> String {
+    format!(
+        "New-NetFirewallRule -DisplayName \"micOwireless UDP Audio ({audio_port})\" -Direction Inbound -Action Allow -Protocol UDP -LocalPort {audio_port} -Profile Private,Domain,Public; New-NetFirewallRule -DisplayName \"micOwireless UDP Discovery ({discovery_port})\" -Direction Inbound -Action Allow -Protocol UDP -LocalPort {discovery_port} -Profile Private,Domain,Public"
+    )
+}
+
+fn classify_firewall_status(
+    network_category: &str,
+    firewall_enabled: bool,
+    has_allow_rule: bool,
+    has_block_rule: bool,
+    audio_port: u16,
+    discovery_port: u16,
+) -> FirewallStatus {
+    let fix_command = build_firewall_fix_command(audio_port, discovery_port);
+    let is_public = network_category.eq_ignore_ascii_case("Public");
+
+    let (status, summary) = if has_block_rule {
+        (
+            "blocked",
+            format!(
+                "An explicit Windows Firewall Block rule is blocking micOwireless Desktop. Click 'Allow in Firewall (Admin)' to replace it and open UDP {audio_port}/{discovery_port}."
+            ),
+        )
+    } else if !firewall_enabled {
+        (
+            "ok",
+            format!(
+                "Windows Firewall is disabled on the {network_category} profile. UDP {audio_port}/{discovery_port} are not blocked by Windows Firewall."
+            ),
+        )
+    } else if has_allow_rule && is_public {
+        (
+            "warning",
+            format!(
+                "Inbound UDP {audio_port}/{discovery_port} rule found, but your network profile is Public. Switching Wi-Fi to Private in Windows Settings improves LAN discovery reliability."
+            ),
+        )
+    } else if has_allow_rule {
+        (
+            "ok",
+            format!(
+                "Windows Firewall allows inbound traffic for micOwireless on UDP {audio_port}/{discovery_port} ({network_category} network)."
+            ),
+        )
+    } else {
+        (
+            "warning",
+            format!(
+                "No inbound allow rule was found for UDP {audio_port}/{discovery_port} or this executable. If your phone cannot discover or stream, click 'Allow in Firewall (Admin)'."
+            ),
+        )
+    };
+
+    FirewallStatus {
+        status: String::from(status),
+        network_category: String::from(network_category),
+        firewall_enabled,
+        has_allow_rule,
+        has_block_rule,
+        audio_port,
+        discovery_port,
+        summary,
+        fix_command,
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn check_firewall_status_sync(port: u16) -> Result<FirewallStatus, String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let discovery_port = port
+        .checked_add(DISCOVERY_PORT_OFFSET)
+        .ok_or_else(|| String::from("Port cannot reserve discovery channel."))?;
+    let exe_path = std::env::current_exe()
+        .ok()
+        .map(|path| path.to_string_lossy().into_owned())
+        .unwrap_or_default()
+        .replace('\'', "''");
+
+    let script = format!(
+        r#"
+$ErrorActionPreference = 'SilentlyContinue'
+function Test-PortMatch($localPort, [int]$target) {{
+  if ($null -eq $localPort) {{ return $false }}
+  foreach ($p in @($localPort)) {{
+    $s = "$p".Trim()
+    if ($s -eq 'Any') {{ return $true }}
+    if ($s -match '^(\d+)-(\d+)$') {{
+      if ($target -ge [int]$Matches[1] -and $target -le [int]$Matches[2]) {{ return $true }}
+    }} elseif ($s -match '^\d+$' -and [int]$s -eq $target) {{
+      return $true
+    }}
+  }}
+  return $false
+}}
+$port = {port}
+$dPort = {discovery_port}
+$exe = '{exe_path}'
+$netCat = (Get-NetConnectionProfile | Select-Object -First 1 -ExpandProperty NetworkCategory)
+if (-not $netCat) {{ $netCat = 'Unknown' }}
+$profileName = if ($netCat -eq 'DomainAuthenticated') {{ 'Domain' }} elseif ($netCat -eq 'Public') {{ 'Public' }} else {{ 'Private' }}
+$fwEnabled = [bool](Get-NetFirewallProfile -Name $profileName | Select-Object -First 1 -ExpandProperty Enabled)
+$allowAudio = $false
+$allowDisc = $false
+$portFilters = Get-NetFirewallPortFilter | Where-Object {{ ($_.Protocol -eq 'UDP' -or $_.Protocol -eq 'Any') -and ((Test-PortMatch $_.LocalPort $port) -or (Test-PortMatch $_.LocalPort $dPort)) }}
+foreach ($pf in $portFilters) {{
+  $rule = Get-NetFirewallRule -AssociatedNetFirewallPortFilter $pf | Where-Object {{ $_.Direction -eq 'Inbound' -and $_.Enabled -eq 'True' -and $_.Action -eq 'Allow' }}
+  if ($rule) {{
+    if (Test-PortMatch $pf.LocalPort $port) {{ $allowAudio = $true }}
+    if (Test-PortMatch $pf.LocalPort $dPort) {{ $allowDisc = $true }}
+  }}
+}}
+$appAllow = $false
+$appBlock = $false
+if ($exe) {{
+  $appFilters = Get-NetFirewallApplicationFilter | Where-Object {{ $_.Program -and ($_.Program -ieq $exe) }}
+  foreach ($af in $appFilters) {{
+    $rule = Get-NetFirewallRule -AssociatedNetFirewallApplicationFilter $af | Where-Object {{ $_.Direction -eq 'Inbound' -and $_.Enabled -eq 'True' }}
+    if ($rule) {{
+      if ($rule.Action -eq 'Block') {{ $appBlock = $true }}
+      if ($rule.Action -eq 'Allow') {{ $appAllow = $true }}
+    }}
+  }}
+}}
+[pscustomobject]@{{
+  networkCategory = "$netCat"
+  firewallEnabled = $fwEnabled
+  hasAllowRule = ($allowAudio -and $allowDisc) -or $appAllow
+  hasBlockRule = $appBlock
+}} | ConvertTo-Json -Compress
+"#
+    );
+
+    let output = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|error| format!("Could not query Windows Firewall: {error}"))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("Windows Firewall check failed: {stderr}"));
+    }
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let parsed: serde_json::Value = serde_json::from_str(stdout.trim())
+        .map_err(|error| format!("Could not parse firewall status: {error}"))?;
+
+    let network_category = parsed["networkCategory"].as_str().unwrap_or("Unknown");
+    let firewall_enabled = parsed["firewallEnabled"].as_bool().unwrap_or(true);
+    let has_allow_rule = parsed["hasAllowRule"].as_bool().unwrap_or(false);
+    let has_block_rule = parsed["hasBlockRule"].as_bool().unwrap_or(false);
+
+    Ok(classify_firewall_status(
+        network_category,
+        firewall_enabled,
+        has_allow_rule,
+        has_block_rule,
+        port,
+        discovery_port,
+    ))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn check_firewall_status_sync(port: u16) -> Result<FirewallStatus, String> {
+    let discovery_port = port
+        .checked_add(DISCOVERY_PORT_OFFSET)
+        .ok_or_else(|| String::from("Port cannot reserve discovery channel."))?;
+    Ok(FirewallStatus {
+        status: String::from("unknown"),
+        network_category: String::from("Unknown"),
+        firewall_enabled: false,
+        has_allow_rule: false,
+        has_block_rule: false,
+        audio_port: port,
+        discovery_port,
+        summary: String::from("Automatic firewall inspection is only supported on Windows."),
+        fix_command: build_firewall_fix_command(port, discovery_port),
+    })
+}
+
+#[cfg(target_os = "windows")]
+fn configure_windows_firewall_sync(port: u16) -> Result<FirewallStatus, String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let discovery_port = port
+        .checked_add(DISCOVERY_PORT_OFFSET)
+        .ok_or_else(|| String::from("Port cannot reserve discovery channel."))?;
+    let exe_path = std::env::current_exe()
+        .ok()
+        .map(|path| path.to_string_lossy().into_owned())
+        .unwrap_or_default()
+        .replace('\'', "''");
+
+    let script_path = std::env::temp_dir().join(format!(
+        "micowireless-fw-{}-{}.ps1",
+        std::process::id(),
+        port
+    ));
+    let script_body = format!(
+        r#"$ErrorActionPreference = 'Stop'
+$audioRule = 'micOwireless UDP Audio ({port})'
+$discRule = 'micOwireless UDP Discovery ({discovery_port})'
+$exe = '{exe_path}'
+if ($exe) {{
+  Get-NetFirewallApplicationFilter -ErrorAction SilentlyContinue |
+    Where-Object {{ $_.Program -and ($_.Program -ieq $exe) }} |
+    ForEach-Object {{
+      Get-NetFirewallRule -AssociatedNetFirewallApplicationFilter $_ -ErrorAction SilentlyContinue |
+        Where-Object {{ $_.Direction -eq 'Inbound' -and $_.Action -eq 'Block' }} |
+        Remove-NetFirewallRule -ErrorAction SilentlyContinue
+    }}
+}}
+Get-NetFirewallRule -DisplayName $audioRule -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue
+Get-NetFirewallRule -DisplayName $discRule -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue
+New-NetFirewallRule -DisplayName $audioRule -Direction Inbound -Action Allow -Protocol UDP -LocalPort {port} -Profile Private,Domain,Public | Out-Null
+New-NetFirewallRule -DisplayName $discRule -Direction Inbound -Action Allow -Protocol UDP -LocalPort {discovery_port} -Profile Private,Domain,Public | Out-Null
+"#
+    );
+    std::fs::write(&script_path, script_body)
+        .map_err(|error| format!("Could not prepare firewall script: {error}"))?;
+
+    let escaped_script = script_path.to_string_lossy().replace('\'', "''");
+    let launch_cmd = format!(
+        "Start-Process -FilePath 'powershell' -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File','{escaped_script}')"
+    );
+    let run_result = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &launch_cmd])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+    let _ = std::fs::remove_file(&script_path);
+
+    let output = run_result
+        .map_err(|error| format!("Could not launch elevated firewall setup: {error}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("Firewall update was canceled or failed: {stderr}"));
+    }
+
+    check_firewall_status_sync(port)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn configure_windows_firewall_sync(_port: u16) -> Result<FirewallStatus, String> {
+    Err(String::from("Automatic firewall configuration is only supported on Windows."))
 }
 
 fn run_receiver(
@@ -557,7 +916,7 @@ fn run_receiver(
 
     while !stop.load(Ordering::Relaxed) {
         match socket.recv_from(&mut packet_buffer) {
-            Ok((size, _source)) => {
+            Ok((size, source)) => {
                 let parse_result = parse_stream_packet(
                     &packet_buffer[..size],
                     config.secure_mode,
@@ -567,6 +926,30 @@ fn run_receiver(
                 match parse_result {
                     Ok(packet) => {
                         metrics.packets_received.fetch_add(1, Ordering::Relaxed);
+                        let source_ip = source.ip().to_string();
+                        let device_name = metrics
+                            .known_device_names
+                            .lock()
+                            .ok()
+                            .and_then(|names| names.get(&source_ip).cloned());
+                        if let Ok(mut client) = metrics.connected_client.lock() {
+                            let merged_name = device_name.or_else(|| {
+                                client
+                                    .as_ref()
+                                    .filter(|existing| existing.ip == source_ip)
+                                    .and_then(|existing| existing.device_name.clone())
+                            });
+                            *client = Some(ConnectedClientState {
+                                ip: source_ip,
+                                source_port: source.port(),
+                                device_name: merged_name,
+                                session_id: packet.session_id,
+                                sample_rate: packet.sample_rate,
+                                channels: packet.channels,
+                                encrypted: packet.encrypted,
+                                last_packet_at: Instant::now(),
+                            });
+                        }
                         if current_session != Some(packet.session_id) {
                             current_session = Some(packet.session_id);
                             jitter.reset();
@@ -628,6 +1011,7 @@ fn run_discovery_responder(
     stop: Arc<AtomicBool>,
     port: u16,
     secure_mode: bool,
+    metrics: Arc<RuntimeMetrics>,
 ) -> Result<(), String> {
     let discovery_port = port
         .checked_add(DISCOVERY_PORT_OFFSET)
@@ -655,6 +1039,24 @@ fn run_discovery_responder(
 
                 if request.kind != "discover" || request.protocol != PROTOCOL_NAME {
                     continue;
+                }
+
+                metrics.discovery_requests.fetch_add(1, Ordering::Relaxed);
+                if let Some(raw_name) = request.device_name {
+                    let clean_name: String = raw_name.trim().chars().take(64).collect();
+                    if !clean_name.is_empty() {
+                        let source_ip = source.ip().to_string();
+                        if let Ok(mut names) = metrics.known_device_names.lock() {
+                            names.insert(source_ip.clone(), clean_name.clone());
+                        }
+                        if let Ok(mut client) = metrics.connected_client.lock() {
+                            if let Some(existing) = client.as_mut() {
+                                if existing.ip == source_ip {
+                                    existing.device_name = Some(clean_name);
+                                }
+                            }
+                        }
+                    }
                 }
 
                 let response = DiscoveryResponse {
@@ -716,6 +1118,7 @@ fn parse_stream_packet(
         packet[12], packet[13], packet[14], packet[15], packet[16], packet[17], packet[18],
         packet[19],
     ]);
+    let sample_rate = u32::from_le_bytes([packet[20], packet[21], packet[22], packet[23]]);
     let channels = u16::from_le_bytes([packet[24], packet[25]]);
     let payload_format = u16::from_le_bytes([packet[26], packet[27]]);
     if payload_format != PROTOCOL_PAYLOAD_PCM16 {
@@ -769,7 +1172,9 @@ fn parse_stream_packet(
     Ok(StreamPacket {
         sequence,
         session_id,
+        sample_rate,
         channels,
+        encrypted,
         samples,
     })
 }
@@ -980,12 +1385,17 @@ pub fn run() {
     tauri::Builder::default()
         .manage(AppState::default())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
+            is_portable_mode,
             list_local_ipv4,
             list_output_devices,
             start_receiver,
             stop_receiver,
-            receiver_status
+            receiver_status,
+            check_firewall_status,
+            configure_windows_firewall
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -1061,7 +1471,9 @@ mod tests {
         let parsed = parse_stream_packet(&packet, false, None).expect("parse plain");
         assert_eq!(parsed.sequence, 7);
         assert_eq!(parsed.session_id, 42);
+        assert_eq!(parsed.sample_rate, 48_000);
         assert_eq!(parsed.channels, 1);
+        assert!(!parsed.encrypted);
         assert_eq!(parsed.samples.len(), 3);
     }
 
@@ -1072,6 +1484,8 @@ mod tests {
         let parsed = parse_stream_packet(&packet, true, Some(&key)).expect("parse encrypted");
         assert_eq!(parsed.sequence, 9);
         assert_eq!(parsed.session_id, 500);
+        assert_eq!(parsed.sample_rate, 48_000);
+        assert!(parsed.encrypted);
         assert_eq!(parsed.samples.len(), 2);
     }
 
@@ -1161,7 +1575,10 @@ mod tests {
 
         let stop = Arc::new(AtomicBool::new(false));
         let stop_clone = Arc::clone(&stop);
-        let worker = thread::spawn(move || run_discovery_responder(stop_clone, base_port, true));
+        let metrics = Arc::new(RuntimeMetrics::default());
+        let metrics_clone = Arc::clone(&metrics);
+        let worker =
+            thread::spawn(move || run_discovery_responder(stop_clone, base_port, true, metrics_clone));
         thread::sleep(Duration::from_millis(150));
 
         let socket = UdpSocket::bind(("127.0.0.1", 0)).expect("bind requester");
@@ -1171,7 +1588,8 @@ mod tests {
 
         let request = serde_json::json!({
             "kind": "discover",
-            "protocol": PROTOCOL_NAME
+            "protocol": PROTOCOL_NAME,
+            "deviceName": "Pixel 9"
         });
         let payload = serde_json::to_vec(&request).expect("serialize request");
         socket
@@ -1194,9 +1612,39 @@ mod tests {
         assert_eq!(response["protocol"], PROTOCOL_NAME);
         assert_eq!(response["port"], base_port);
         assert_eq!(response["secureRequired"], true);
+        assert_eq!(metrics.discovery_requests.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            metrics
+                .known_device_names
+                .lock()
+                .expect("names lock")
+                .get("127.0.0.1")
+                .map(String::as_str),
+            Some("Pixel 9")
+        );
 
         stop.store(true, Ordering::Relaxed);
         let join_result = worker.join().expect("join worker");
         assert!(join_result.is_ok(), "discovery worker should stop cleanly");
+    }
+
+    #[test]
+    fn classify_firewall_status_detects_block_warning_and_ok() {
+        let blocked = classify_firewall_status("Private", true, true, true, 49000, 49001);
+        assert_eq!(blocked.status, "blocked");
+
+        let missing = classify_firewall_status("Private", true, false, false, 49000, 49001);
+        assert_eq!(missing.status, "warning");
+        assert!(missing.fix_command.contains("49000"));
+        assert!(missing.fix_command.contains("49001"));
+
+        let public_allowed = classify_firewall_status("Public", true, true, false, 49000, 49001);
+        assert_eq!(public_allowed.status, "warning");
+
+        let private_allowed = classify_firewall_status("Private", true, true, false, 49000, 49001);
+        assert_eq!(private_allowed.status, "ok");
+
+        let disabled = classify_firewall_status("Public", false, false, false, 49000, 49001);
+        assert_eq!(disabled.status, "ok");
     }
 }

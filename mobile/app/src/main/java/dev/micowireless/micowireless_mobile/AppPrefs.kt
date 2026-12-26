@@ -49,6 +49,10 @@ class AppPrefs(context: Context) {
         get() = prefs.getBoolean(KEY_NOISE_SUPPRESS, true)
         set(value) = prefs.edit().putBoolean(KEY_NOISE_SUPPRESS, value).apply()
 
+    var inputDeviceId: Int
+        get() = prefs.getInt(KEY_INPUT_DEVICE_ID, AudioInputManager.AUTO_DEVICE_ID)
+        set(value) = prefs.edit().putInt(KEY_INPUT_DEVICE_ID, value).apply()
+
     companion object {
         private const val PREFS_NAME = "micowireless_prefs"
         private const val KEY_TARGET_IP = "targetIp"
@@ -60,6 +64,7 @@ class AppPrefs(context: Context) {
         private const val KEY_AUTO_GAIN = "autoGain"
         private const val KEY_ECHO_CANCEL = "echoCancel"
         private const val KEY_NOISE_SUPPRESS = "noiseSuppress"
+        private const val KEY_INPUT_DEVICE_ID = "inputDeviceId"
 
         const val DEFAULT_TARGET_IP = "192.168.1.100"
         const val DEFAULT_PORT = 49000

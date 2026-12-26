@@ -48,6 +48,21 @@ Android release signing details:
 
 The `README.md` Obtainium badge works immediately via `apps.obtainium.imranr.dev/redirect`. Once this repository meets the community directory criteria (`APP_CRITERIA.md` in `ImranR98/apps.obtainium.imranr.dev`), you can optionally open a PR there adding `dev.micowireless.micowireless_mobile.json` under `public/data/apps/` pointing to `https://github.com/pimentelleo/micOwireless` with `apkFilterRegEx: "micOwireless-mobile-.*\\.apk$"`.
 
+### Desktop auto-updater (Tauri v2)
+
+The Windows desktop app checks `https://github.com/pimentelleo/micOwireless/releases/latest/download/latest.json` on startup (and via the **Check for Updates** button) using `tauri-plugin-updater` and `tauri-plugin-process`.
+
+Required GitHub Actions secrets:
+
+1. `TAURI_SIGNING_PRIVATE_KEY` - Private key generated with `tauri signer generate`.
+2. `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` - Password for the private key.
+
+Notes:
+
+- The public key is embedded in `desktop/src-tauri/tauri.conf.json`.
+- Installer builds (`.msi` / `.exe`) download, verify the updater signature, stop the active receiver if running, install passively, and restart automatically.
+- Portable builds (detected via `PORTABLE.txt` beside the executable) show an **Open Release Page** button instead of running an installer.
+
 ### Windows code-signing (Defender/SmartScreen)
 
 To reduce Windows Defender/SmartScreen install blocking, configure Authenticode signing in repository secrets:

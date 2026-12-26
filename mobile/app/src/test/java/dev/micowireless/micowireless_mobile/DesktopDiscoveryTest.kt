@@ -13,6 +13,9 @@ class DesktopDiscoveryTest {
     fun buildRequestPayload_matchesProtocolJson() {
         val text = String(DesktopDiscovery.buildRequestPayload(), Charsets.UTF_8)
         assertEquals("""{"kind":"discover","protocol":"mow2"}""", text)
+
+        val named = String(DesktopDiscovery.buildRequestPayload("""Pixel "9""""), Charsets.UTF_8)
+        assertEquals("""{"kind":"discover","protocol":"mow2","deviceName":"Pixel \"9\""}""", named)
     }
 
     @Test
