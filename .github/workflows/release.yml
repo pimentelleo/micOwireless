@@ -23,6 +23,7 @@ jobs:
       release_tag: ${{ steps.version.outputs.release_tag }}
       bump_type: ${{ steps.version.outputs.bump_type }}
       previous_tag: ${{ steps.version.outputs.previous_tag }}
+      build_number: ${{ steps.version.outputs.build_number }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -88,6 +89,7 @@ jobs:
 
           release_version="${major}.${minor}.${patch}"
           release_tag="v${release_version}"
+          build_number=$((major * 10000 + minor * 100 + patch))
 
           if git rev-parse "${release_tag}" >/dev/null 2>&1; then
             echo "should_release=false" >> "$GITHUB_OUTPUT"
@@ -99,6 +101,7 @@ jobs:
           echo "release_tag=${release_tag}" >> "$GITHUB_OUTPUT"
           echo "bump_type=${bump_type}" >> "$GITHUB_OUTPUT"
           echo "previous_tag=${latest_tag}" >> "$GITHUB_OUTPUT"
+          echo "build_number=${build_number}" >> "$GITHUB_OUTPUT"
 
   build-windows:
     name: Build Windows artifacts
@@ -127,6 +130,37 @@ jobs:
       - name: Install desktop dependencies
         working-directory: desktop
         run: npm ci
+
+      - name: Test desktop Rust backend
+        working-directory: desktop/src-tauri
+        run: cargo test
+
+      - name: Sync release version into desktop manifests
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ needs.prepare-version.outputs.release_version }}
+        run: |
+          $version = $env:RELEASE_VERSION
+          if ([string]::IsNullOrWhiteSpace($version)) {
+            throw "RELEASE_VERSION is empty."
+          }
+
+          node -e "
+            const fs = require('fs');
+            const version = process.env.RELEASE_VERSION;
+            for (const path of ['desktop/package.json', 'desktop/src-tauri/tauri.conf.json']) {
+              const data = JSON.parse(fs.readFileSync(path, 'utf8'));
+              data.version = version;
+              fs.writeFileSync(path, JSON.stringify(data, null, 2) + '\n', 'utf8');
+            }
+            const cargoPath = 'desktop/src-tauri/Cargo.toml';
+            const cargo = fs.readFileSync(cargoPath, 'utf8');
+            const updatedCargo = cargo.replace(/^version\s*=\s*\"[^\"]+\"/m, 'version = \"' + version + '\"');
+            if (cargo === updatedCargo && !cargo.includes('version = \"' + version + '\"')) {
+              throw new Error('Could not update version in ' + cargoPath);
+            }
+            fs.writeFileSync(cargoPath, updatedCargo, 'utf8');
+          "
 
       - name: Build Windows installers
         working-directory: desktop
@@ -263,12 +297,63 @@ jobs:
         working-directory: mobile
         run: flutter pub get
 
+      - name: Analyze mobile code
+        working-directory: mobile
+        run: flutter analyze
+
+      - name: Test mobile app
+        working-directory: mobile
+        run: flutter test
+
+      - name: Prepare Android release keystore
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for var in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [ -z "${!var:-}" ]; then
+              echo "::error::Missing required secret ${var}. Configure Android signing secrets before releasing."
+              exit 1
+            fi
+          done
+          printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 --decode > "${RUNNER_TEMP}/micowireless-release.jks"
+
       - name: Build release APK
         working-directory: mobile
-        run: flutter build apk --release
+        env:
+          REQUIRE_RELEASE_SIGNING: "true"
+          ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/micowireless-release.jks
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: >-
+          flutter build apk --release
+          --build-name="${{ needs.prepare-version.outputs.release_version }}"
+          --build-number="${{ needs.prepare-version.outputs.build_number }}"
 
       - name: Rename release APK
         run: cp mobile/build/app/outputs/flutter-apk/app-release.apk mobile/build/app/outputs/flutter-apk/micOwireless-mobile-${{ needs.prepare-version.outputs.release_tag }}.apk
+
+      - name: Verify APK signing certificate
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK_PATH="mobile/build/app/outputs/flutter-apk/micOwireless-mobile-${{ needs.prepare-version.outputs.release_tag }}.apk"
+          APKSIGNER="$(find "${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -n "${APKSIGNER}" ]; then
+            CERT_INFO="$("${APKSIGNER}" verify --print-certs "${APK_PATH}")"
+          else
+            CERT_INFO="$(keytool -printcert -jarfile "${APK_PATH}")"
+          fi
+          echo "${CERT_INFO}"
+          if echo "${CERT_INFO}" | grep -qi "CN=Android Debug"; then
+            echo "::error::Release APK is signed with the Android Debug certificate!"
+            exit 1
+          fi
 
       - name: Upload Android APK
         uses: actions/upload-artifact@v4
@@ -317,6 +402,17 @@ jobs:
           name: android-apk-${{ needs.prepare-version.outputs.release_tag }}
           path: release-assets/mobile
 
+      - name: Generate SHA256SUMS.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release-assets
+          find windows mobile -type f \( -name '*.msi' -o -name '*.exe' -o -name '*.zip' -o -name '*.apk' \) | sort | while read -r file; do
+            hash="$(sha256sum "${file}" | awk '{print $1}')"
+            echo "${hash}  $(basename "${file}")"
+          done > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
       - name: Publish release with assets
         uses: softprops/action-gh-release@v2
         with:
@@ -330,3 +426,4 @@ jobs:
             release-assets/windows/**/*.exe
             release-assets/windows/**/*.zip
             release-assets/mobile/**/*.apk
+            release-assets/SHA256SUMS.txt

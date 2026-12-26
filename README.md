@@ -23,6 +23,16 @@ Get the latest binaries from GitHub Releases:
 - Windows installer: `.msi` or `.exe`
 - Windows portable: `.zip` (extract and run, no installation)
 - Android app: `.apk`
+- Checksums: `SHA256SUMS.txt` (published with every release)
+
+#### Obtainium (recommended for Android auto-updates)
+
+[![Get it on Obtainium](assets/badge-obtainium.png)](https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22dev.micowireless.micowireless_mobile%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2Fpimentelleo%2FmicOwireless%22%2C%22author%22%3A%22pimentelleo%22%2C%22name%22%3A%22MicOWireless%22%2C%22additionalSettings%22%3A%22%7B%5C%22apkFilterRegEx%5C%22%3A%5C%22micOwireless-mobile-.%2A%5C%5C%5C%5C.apk%24%5C%22%7D%22%7D)
+
+- Tracks GitHub Releases from this repository using the `micOwireless-mobile-.*\.apk$` filter.
+- Optional certificate pinning (SHA-256 fingerprint of the Android release signing certificate):
+  `A4:B4:06:6D:A3:39:AA:5E:A1:8F:2E:B7:C4:5F:1D:E8:75:1B:E8:A6:DB:37:96:F9:DD:C3:B7:FB:82:8B:79:4D`
+- Reminder: **micOwireless Desktop on Windows is still required** alongside the Android app.
 
 ### What to install on Windows
 

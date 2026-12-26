@@ -14,7 +14,7 @@ use std::time::Duration;
 const DEFAULT_MAX_BUFFER_SAMPLES: usize = 240_000;
 const MIN_BUFFER_SAMPLES: usize = 4_800;
 const MAX_BUFFER_SAMPLES: usize = 480_000;
-const UDP_PACKET_SIZE: usize = 8192;
+const UDP_PACKET_SIZE: usize = 65_535;
 const DISCOVERY_PORT_OFFSET: u16 = 1;
 
 const PROTOCOL_NAME: &str = "mow2";
@@ -52,6 +52,7 @@ struct AudioRuntime {
 #[derive(Default)]
 struct AppState {
     runtime: Mutex<Option<AudioRuntime>>,
+    last_error: Mutex<Option<String>>,
 }
 
 #[derive(Clone)]
@@ -163,6 +164,21 @@ struct JitterBuffer {
     last_packet_samples: usize,
 }
 
+fn is_sequence_older(seq: u32, expected: u32) -> bool {
+    (seq.wrapping_sub(expected) as i32) < 0
+}
+
+fn earliest_sequence(pending: &BTreeMap<u32, Vec<f32>>) -> Option<u32> {
+    let mut iter = pending.keys().copied();
+    let mut best = iter.next()?;
+    for seq in iter {
+        if is_sequence_older(seq, best) {
+            best = seq;
+        }
+    }
+    Some(best)
+}
+
 impl JitterBuffer {
     fn new(startup_packets: usize, max_pending: usize) -> Self {
         Self {
@@ -187,6 +203,13 @@ impl JitterBuffer {
         output: &mut VecDeque<f32>,
         metrics: &RuntimeMetrics,
     ) {
+        if let Some(expected) = self.expected_sequence {
+            if is_sequence_older(sequence, expected) {
+                metrics.packets_dropped.fetch_add(1, Ordering::Relaxed);
+                return;
+            }
+        }
+
         if self.pending.contains_key(&sequence) {
             return;
         }
@@ -195,7 +218,7 @@ impl JitterBuffer {
         self.pending.insert(sequence, samples);
 
         if self.expected_sequence.is_none() && self.pending.len() >= self.startup_packets {
-            self.expected_sequence = self.pending.keys().next().copied();
+            self.expected_sequence = earliest_sequence(&self.pending);
         }
 
         while let Some(expected) = self.expected_sequence {
@@ -205,7 +228,34 @@ impl JitterBuffer {
                 continue;
             }
 
-            if self.pending.len() > self.max_pending {
+            let mut max_ahead: usize = 0;
+            let mut earliest_forward: Option<(usize, u32)> = None;
+            for &seq in self.pending.keys() {
+                let diff = seq.wrapping_sub(expected);
+                if (diff as i32) > 0 {
+                    let ahead = diff as usize;
+                    if ahead > max_ahead {
+                        max_ahead = ahead;
+                    }
+                    if earliest_forward.is_none_or(|(best_gap, _)| ahead < best_gap) {
+                        earliest_forward = Some((ahead, seq));
+                    }
+                }
+            }
+
+            if self.pending.len() > self.max_pending || max_ahead > self.max_pending {
+                if let Some((gap, target_seq)) = earliest_forward {
+                    if gap > self.max_pending * 2 {
+                        let silence_samples = self.last_packet_samples.max(DEFAULT_PACKET_SAMPLES);
+                        for _ in 0..silence_samples {
+                            output.push_back(0.0);
+                        }
+                        metrics.packets_dropped.fetch_add(gap, Ordering::Relaxed);
+                        self.expected_sequence = Some(target_seq);
+                        continue;
+                    }
+                }
+
                 let silence_samples = self.last_packet_samples.max(DEFAULT_PACKET_SAMPLES);
                 for _ in 0..silence_samples {
                     output.push_back(0.0);
@@ -219,7 +269,15 @@ impl JitterBuffer {
 
         if self.pending.len() > self.max_pending * 3 {
             while self.pending.len() > self.max_pending {
-                if let Some(first_seq) = self.pending.keys().next().copied() {
+                let drop_key = if let Some(expected) = self.expected_sequence {
+                    self.pending
+                        .keys()
+                        .copied()
+                        .min_by_key(|seq| seq.wrapping_sub(expected))
+                } else {
+                    earliest_sequence(&self.pending)
+                };
+                if let Some(first_seq) = drop_key {
                     self.pending.remove(&first_seq);
                     metrics.packets_dropped.fetch_add(1, Ordering::Relaxed);
                 } else {
@@ -253,6 +311,38 @@ fn list_local_ipv4() -> Vec<String> {
     list_local_ipv4_internal()
 }
 
+fn take_finished_runtime(state: &AppState) -> Result<Option<AudioRuntime>, String> {
+    let mut guard = state
+        .runtime
+        .lock()
+        .map_err(|_| String::from("Receiver state lock poisoned."))?;
+    let is_finished = guard
+        .as_ref()
+        .is_some_and(|rt| rt.worker.is_finished() || rt.discovery_worker.is_finished());
+    if is_finished {
+        Ok(guard.take())
+    } else {
+        Ok(None)
+    }
+}
+
+fn cleanup_runtime(runtime: AudioRuntime, state: &AppState) {
+    runtime.stop.store(true, Ordering::Relaxed);
+    let last_error = runtime
+        .metrics
+        .last_error
+        .lock()
+        .ok()
+        .and_then(|value| value.clone());
+    if let Some(error) = last_error {
+        if let Ok(mut state_error) = state.last_error.lock() {
+            *state_error = Some(error);
+        }
+    }
+    let _ = runtime.worker.join();
+    let _ = runtime.discovery_worker.join();
+}
+
 #[tauri::command]
 fn start_receiver(
     port: u16,
@@ -278,6 +368,10 @@ fn start_receiver(
     let tuning = receiver_tuning.unwrap_or_default();
     tuning.validate()?;
 
+    if let Some(dead_runtime) = take_finished_runtime(&state)? {
+        cleanup_runtime(dead_runtime, &state);
+    }
+
     {
         let guard = state
             .runtime
@@ -286,6 +380,10 @@ fn start_receiver(
         if guard.is_some() {
             return Err(String::from("Receiver is already running."));
         }
+    }
+
+    if let Ok(mut state_error) = state.last_error.lock() {
+        *state_error = None;
     }
 
     let discovery_port = port
@@ -355,6 +453,10 @@ fn stop_receiver(state: tauri::State<AppState>) -> Result<(), String> {
         guard.take()
     };
 
+    if let Ok(mut state_error) = state.last_error.lock() {
+        *state_error = None;
+    }
+
     if let Some(runtime) = runtime {
         runtime.stop.store(true, Ordering::Relaxed);
         runtime
@@ -378,6 +480,10 @@ fn receiver_status(state: tauri::State<AppState>) -> Result<ReceiverStatus, Stri
         .map_err(|_| String::from("Receiver state lock poisoned."))?;
 
     if let Some(runtime) = guard.as_ref() {
+        let alive = !runtime.worker.is_finished() && !runtime.discovery_worker.is_finished();
+        if !alive {
+            runtime.stop.store(true, Ordering::Relaxed);
+        }
         let last_error = runtime
             .metrics
             .last_error
@@ -385,7 +491,7 @@ fn receiver_status(state: tauri::State<AppState>) -> Result<ReceiverStatus, Stri
             .ok()
             .and_then(|value| value.clone());
         Ok(ReceiverStatus {
-            running: !runtime.worker.is_finished() && !runtime.discovery_worker.is_finished(),
+            running: alive,
             packets_received: runtime.metrics.packets_received.load(Ordering::Relaxed),
             packets_dropped: runtime.metrics.packets_dropped.load(Ordering::Relaxed),
             dropped_samples: runtime.metrics.dropped_samples.load(Ordering::Relaxed),
@@ -394,6 +500,11 @@ fn receiver_status(state: tauri::State<AppState>) -> Result<ReceiverStatus, Stri
             last_error,
         })
     } else {
+        let last_error = state
+            .last_error
+            .lock()
+            .ok()
+            .and_then(|value| value.clone());
         Ok(ReceiverStatus {
             running: false,
             packets_received: 0,
@@ -401,7 +512,7 @@ fn receiver_status(state: tauri::State<AppState>) -> Result<ReceiverStatus, Stri
             dropped_samples: 0,
             decrypt_failures: 0,
             parse_errors: 0,
-            last_error: None,
+            last_error,
         })
     }
 }
@@ -437,7 +548,7 @@ fn run_receiver(
         .set_read_timeout(Some(Duration::from_millis(120)))
         .map_err(|error| format!("Failed to set socket timeout: {error}"))?;
 
-    let mut packet_buffer = [0_u8; UDP_PACKET_SIZE];
+    let mut packet_buffer = vec![0_u8; UDP_PACKET_SIZE];
     let mut jitter = JitterBuffer::new(
         config.jitter_startup_packets,
         config.jitter_max_pending_packets,
@@ -983,6 +1094,63 @@ mod tests {
             output.iter().any(|sample| *sample == 0.0),
             "Expected silence insertion for dropped packet"
         );
+    }
+
+    #[test]
+    fn parse_large_60ms_stereo_packet() {
+        let key = derive_pairing_key("ABCDEF12");
+        let stereo_samples = vec![512_i16; 5760];
+        let packet = packet_from_i16(12, 999, 2, &stereo_samples, Some(&key));
+        assert_eq!(packet.len(), 11_564);
+        assert!(packet.len() <= UDP_PACKET_SIZE);
+
+        let parsed = parse_stream_packet(&packet, true, Some(&key)).expect("parse 60ms stereo");
+        assert_eq!(parsed.sequence, 12);
+        assert_eq!(parsed.session_id, 999);
+        assert_eq!(parsed.channels, 2);
+        assert_eq!(parsed.samples.len(), 2880);
+    }
+
+    #[test]
+    fn jitter_buffer_rejects_late_packets() {
+        let metrics = RuntimeMetrics::default();
+        let mut jitter = JitterBuffer::new(1, 2);
+        let mut output = VecDeque::<f32>::new();
+
+        jitter.push_packet(0, vec![0.1, 0.2], &mut output, &metrics);
+        jitter.push_packet(2, vec![0.3, 0.4], &mut output, &metrics);
+        jitter.push_packet(3, vec![0.5, 0.6], &mut output, &metrics);
+        jitter.push_packet(4, vec![0.7, 0.8], &mut output, &metrics);
+
+        let dropped_before_late = metrics.packets_dropped.load(Ordering::Relaxed);
+        assert!(dropped_before_late >= 1);
+        assert!(jitter.pending.is_empty());
+
+        jitter.push_packet(1, vec![0.9, 1.0], &mut output, &metrics);
+        assert!(jitter.pending.is_empty());
+        assert_eq!(
+            metrics.packets_dropped.load(Ordering::Relaxed),
+            dropped_before_late + 1
+        );
+    }
+
+    #[test]
+    fn jitter_buffer_handles_sequence_wraparound() {
+        let metrics = RuntimeMetrics::default();
+        let mut jitter = JitterBuffer::new(2, 4);
+        let mut output = VecDeque::<f32>::new();
+
+        jitter.push_packet(u32::MAX, vec![0.2], &mut output, &metrics);
+        jitter.push_packet(0, vec![0.3], &mut output, &metrics);
+        jitter.push_packet(1, vec![0.4], &mut output, &metrics);
+
+        assert_eq!(output.iter().copied().collect::<Vec<_>>(), vec![0.2, 0.3, 0.4]);
+        assert_eq!(jitter.expected_sequence, Some(2));
+        assert!(jitter.pending.is_empty());
+
+        jitter.push_packet(u32::MAX, vec![0.9], &mut output, &metrics);
+        assert!(jitter.pending.is_empty());
+        assert_eq!(metrics.packets_dropped.load(Ordering::Relaxed), 1);
     }
 
     #[test]

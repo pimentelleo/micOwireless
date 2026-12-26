@@ -16,6 +16,7 @@ const _defaultPort = 49000;
 const _defaultSampleRate = 48000;
 const _defaultChannels = 1;
 const _packetDurationOptionsMs = [10, 20, 30, 40, 60];
+const _maxQueuedPackets = 16;
 const _androidStreamServiceChannel = MethodChannel(
   'dev.micowireless.micowireless_mobile/stream_service',
 );
@@ -98,6 +99,7 @@ class _StreamControlPageState extends State<StreamControlPage> {
   StreamSubscription<Uint8List>? _audioSubscription;
   RawDatagramSocket? _udpSocket;
   Future<void> _sendQueue = Future<void>.value();
+  Timer? _uptimeTimer;
 
   bool _isStreaming = false;
   bool _discovering = false;
@@ -118,6 +120,8 @@ class _StreamControlPageState extends State<StreamControlPage> {
 
   @override
   void dispose() {
+    _uptimeTimer?.cancel();
+    _uptimeTimer = null;
     unawaited(_stopAndroidKeepAliveService());
     _audioSubscription?.cancel();
     _udpSocket?.close();
@@ -281,8 +285,9 @@ class _StreamControlPageState extends State<StreamControlPage> {
     final sessionId = (random.nextInt(1 << 32) << 32) | random.nextInt(1 << 32);
     var packetCounter = 0;
     var nextSequence = 0;
+    var queuedPackets = 0;
     final packetBytes = tuning.packetBytes;
-    final pendingAudioBytes = <int>[];
+    final pendingBuilder = BytesBuilder(copy: false);
 
     try {
       await _startAndroidKeepAliveService();
@@ -297,6 +302,13 @@ class _StreamControlPageState extends State<StreamControlPage> {
           noiseSuppress: tuning.noiseSuppress,
         ),
       );
+
+      _uptimeTimer?.cancel();
+      _uptimeTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (mounted && _isStreaming) {
+          setState(() {});
+        }
+      });
 
       setState(() {
         _udpSocket = socket;
@@ -315,13 +327,22 @@ class _StreamControlPageState extends State<StreamControlPage> {
           if (!_isStreaming) {
             return;
           }
-          pendingAudioBytes.addAll(audioChunk);
-          while (pendingAudioBytes.length >= packetBytes) {
+          pendingBuilder.add(audioChunk);
+          if (pendingBuilder.length < packetBytes) {
+            return;
+          }
+          final buffered = pendingBuilder.takeBytes();
+          var offset = 0;
+          while (buffered.length - offset >= packetBytes) {
             final pcmPayload = Uint8List.fromList(
-              pendingAudioBytes.sublist(0, packetBytes),
+              buffered.sublist(offset, offset + packetBytes),
             );
-            pendingAudioBytes.removeRange(0, packetBytes);
+            offset += packetBytes;
+            if (queuedPackets >= _maxQueuedPackets) {
+              continue;
+            }
             final packetSequence = nextSequence++;
+            queuedPackets += 1;
             _sendQueue = _sendQueue
                 .then((_) async {
                   if (!_isStreaming) {
@@ -349,7 +370,13 @@ class _StreamControlPageState extends State<StreamControlPage> {
                   if (!mounted) return;
                   setState(() => _errorMessage = 'Streaming failed: $error');
                   unawaited(_stopStreaming());
+                })
+                .whenComplete(() {
+                  queuedPackets -= 1;
                 });
+          }
+          if (offset < buffered.length) {
+            pendingBuilder.add(Uint8List.sublistView(buffered, offset));
           }
         },
         onError: (Object error) {
@@ -381,6 +408,9 @@ class _StreamControlPageState extends State<StreamControlPage> {
         !(await _recorder.isRecording())) {
       return;
     }
+
+    _uptimeTimer?.cancel();
+    _uptimeTimer = null;
 
     if (mounted) {
       setState(() {
@@ -437,9 +467,7 @@ class _StreamControlPageState extends State<StreamControlPage> {
   void _applyDiscovery(_DiscoveredDesktop desktop) {
     _targetIpController.text = desktop.ip;
     _portController.text = '${desktop.port}';
-    if (desktop.secureRequired) {
-      setState(() => _secureMode = true);
-    }
+    setState(() => _secureMode = desktop.secureRequired);
   }
 
   static String _generatePairCode() {
@@ -823,6 +851,16 @@ class _StreamControlPageState extends State<StreamControlPage> {
                               ),
                             ],
                           ),
+                          if (_streamingTuning.packetBytes + 44 > 1400) ...[
+                            const SizedBox(height: 8),
+                            Text(
+                              'Packet size (${_streamingTuning.packetBytes + 44} B incl. headers) exceeds typical Wi-Fi MTU (1400 B) and may fragment. 10–20 ms mono is recommended.',
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: const Color(0xFFB45309),
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
                           const SizedBox(height: 10),
                           Text(
                             'Protocol $protocolName • PCM 16-bit • $_defaultSampleRate Hz • ${_streamingTuning.channels == 1 ? 'Mono' : 'Stereo'} • UDP + jitter-safe receiver',

@@ -4,11 +4,12 @@
 
 Pushing to `main` triggers `.github/workflows/release.yml` to:
 
-1. Calculate next SemVer from commit messages.
-2. Build Windows installers (`.msi` and NSIS `.exe`) and a portable Windows ZIP (`.zip`).
-3. Build Android release APK.
-4. Create tag `vX.Y.Z`.
-5. Publish all binaries directly to the matching GitHub Release.
+1. Calculate next SemVer and monotonic Android `build_number` (`major * 10000 + minor * 100 + patch`) from commit messages.
+2. Run validation tests (`cargo test`, `flutter analyze`, `flutter test`).
+3. Sync the release version into desktop manifests (`package.json`, `tauri.conf.json`, `Cargo.toml`) and build Windows installers (`.msi` and NSIS `.exe`) plus portable Windows ZIP (`.zip`).
+4. Build and sign Android release APK (`--build-name` + `--build-number`) using the repository release keystore, then verify it is not signed with `Android Debug`.
+5. Create tag `vX.Y.Z`.
+6. Generate `SHA256SUMS.txt` for all release binaries and publish everything to the matching GitHub Release.
 
 Windows bundles are generated with `webviewInstallMode = skip`, so the installer does not bundle WebView2. It expects the runtime to already exist on the target system.
 
@@ -19,6 +20,33 @@ SemVer rules:
 - anything else -> patch
 
 If a commit message includes `[skip release]`, the workflow skips creating a release for that push.
+
+### Android release signing & Obtainium
+
+Releases are signed with a persistent release keystore so Android and **Obtainium** can perform seamless in-place upgrades across versions. The release workflow **fails fast** if any required secret is missing.
+
+Required GitHub Actions secrets:
+
+1. `ANDROID_KEYSTORE_BASE64` - Base64 content of the PKCS12 `.jks` keystore.
+2. `ANDROID_KEYSTORE_PASSWORD` - Keystore password.
+3. `ANDROID_KEY_ALIAS` - Key alias (`micowireless`).
+4. `ANDROID_KEY_PASSWORD` - Key password.
+
+For local release builds, you can either export `ANDROID_KEYSTORE_PATH`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD`, or create an untracked `mobile/android/key.properties` file with `storeFile`, `storePassword`, `keyAlias`, and `keyPassword`. Local builds without credentials fall back to the debug key unless `REQUIRE_RELEASE_SIGNING=true` is set.
+
+Android release signing details:
+
+- **Application ID**: `dev.micowireless.micowireless_mobile`
+- **APK asset pattern**: `micOwireless-mobile-vX.Y.Z.apk` (universal APK)
+- **`versionCode` formula**: `major * 10000 + minor * 100 + patch` (strictly monotonic per SemVer bump)
+- **Certificate SHA-256 fingerprint**: `A4:B4:06:6D:A3:39:AA:5E:A1:8F:2E:B7:C4:5F:1D:E8:75:1B:E8:A6:DB:37:96:F9:DD:C3:B7:FB:82:8B:79:4D`
+- **Release checksums**: `SHA256SUMS.txt` is attached to every GitHub Release for all `.msi`, `.exe`, `.zip`, and `.apk` assets.
+
+> Keep an offline backup of the `.jks` keystore and passwords. Losing it prevents shipping in-place upgrades to existing Android/Obtainium installs.
+
+#### Submitting to the crowdsourced Obtainium directory
+
+The `README.md` Obtainium badge works immediately via `apps.obtainium.imranr.dev/redirect`. Once this repository meets the community directory criteria (`APP_CRITERIA.md` in `ImranR98/apps.obtainium.imranr.dev`), you can optionally open a PR there adding `dev.micowireless.micowireless_mobile.json` under `public/data/apps/` pointing to `https://github.com/pimentelleo/micOwireless` with `apkFilterRegEx: "micOwireless-mobile-.*\\.apk$"`.
 
 ### Windows code-signing (Defender/SmartScreen)
 
