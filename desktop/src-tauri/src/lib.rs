@@ -2398,23 +2398,53 @@ fn run_discovery_responder(
     muted: Arc<AtomicBool>,
     metrics: Arc<RuntimeMetrics>,
 ) -> Result<(), String> {
-    let discovery_port = config
-        .port
-        .checked_add(DISCOVERY_PORT_OFFSET)
-        .ok_or_else(|| String::from("Could not reserve discovery port."))?;
-    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, discovery_port))
-        .map_err(|error| format!("Cannot bind discovery UDP {discovery_port}: {error}"))?;
-    socket
-        .set_read_timeout(Some(Duration::from_millis(120)))
-        .map_err(|error| format!("Cannot configure discovery socket timeout: {error}"))?;
+    run_discovery_responder_with_ready(stop, config, muted, metrics, None)
+}
+
+fn run_discovery_responder_with_ready(
+    stop: Arc<AtomicBool>,
+    config: DiscoveryConfig,
+    muted: Arc<AtomicBool>,
+    metrics: Arc<RuntimeMetrics>,
+    ready: Option<mpsc::Sender<Result<(), String>>>,
+) -> Result<(), String> {
+    let signal_err = |error: String| -> Result<(), String> {
+        if let Some(ref tx) = ready {
+            let _ = tx.send(Err(error.clone()));
+        }
+        Err(error)
+    };
+
+    let discovery_port = match config.port.checked_add(DISCOVERY_PORT_OFFSET) {
+        Some(port) => port,
+        None => return signal_err(String::from("Could not reserve discovery port.")),
+    };
+    let socket = match UdpSocket::bind((Ipv4Addr::UNSPECIFIED, discovery_port)) {
+        Ok(socket) => socket,
+        Err(error) => {
+            return signal_err(format!("Cannot bind discovery UDP {discovery_port}: {error}"));
+        }
+    };
+    if let Err(error) = socket.set_read_timeout(Some(Duration::from_millis(120))) {
+        return signal_err(format!("Cannot configure discovery socket timeout: {error}"));
+    }
 
     let reply_socket = if let Some(selected_ip) = config.bind_ip {
-        Some(UdpSocket::bind((selected_ip, 0)).map_err(|error| {
-            format!("Cannot bind discovery reply socket on {selected_ip}: {error}")
-        })?)
+        match UdpSocket::bind((selected_ip, 0)) {
+            Ok(rs) => Some(rs),
+            Err(error) => {
+                return signal_err(format!(
+                    "Cannot bind discovery reply socket on {selected_ip}: {error}"
+                ));
+            }
+        }
     } else {
         None
     };
+
+    if let Some(ref tx) = ready {
+        let _ = tx.send(Ok(()));
+    }
 
     let send_reply = |payload: &[u8], source: std::net::SocketAddr| {
         if let Some(ref rs) = reply_socket {
@@ -3363,32 +3393,74 @@ mod tests {
         panic!("could not reserve contiguous UDP discovery test ports");
     }
 
+    static DISCOVERY_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn spawn_discovery_responder_for_test(
+        stop: Arc<AtomicBool>,
+        muted: Arc<AtomicBool>,
+        metrics: Arc<RuntimeMetrics>,
+        host_id: String,
+        bind_ip: Option<Ipv4Addr>,
+    ) -> (u16, thread::JoinHandle<Result<(), String>>) {
+        let mut last_error = String::from("no attempts made");
+        for _ in 0..5 {
+            let base_port = reserve_discovery_base_port();
+            let stop_clone = Arc::clone(&stop);
+            let muted_clone = Arc::clone(&muted);
+            let metrics_clone = Arc::clone(&metrics);
+            let cfg = DiscoveryConfig {
+                port: base_port,
+                secure_mode: true,
+                pair_code: Some(String::from("ABCDEF12")),
+                host_id: host_id.clone(),
+                host_name: String::from("Studio-PC"),
+                bind_ip,
+            };
+            let (ready_tx, ready_rx) = mpsc::channel();
+            let worker = thread::spawn(move || {
+                run_discovery_responder_with_ready(
+                    stop_clone,
+                    cfg,
+                    muted_clone,
+                    metrics_clone,
+                    Some(ready_tx),
+                )
+            });
+            match ready_rx.recv_timeout(Duration::from_secs(5)) {
+                Ok(Ok(())) => return (base_port, worker),
+                Ok(Err(err)) => {
+                    last_error = err;
+                    let _ = worker.join();
+                }
+                Err(err) => {
+                    last_error = format!("ready wait failed: {err}");
+                    stop.store(true, Ordering::Relaxed);
+                    let _ = worker.join();
+                    stop.store(false, Ordering::Relaxed);
+                }
+            }
+        }
+        panic!("could not start discovery responder for test: {last_error}");
+    }
+
     #[test]
     fn discovery_responder_replies() {
-        let base_port = reserve_discovery_base_port();
-
+        let _guard = DISCOVERY_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let stop = Arc::new(AtomicBool::new(false));
-        let stop_clone = Arc::clone(&stop);
         let muted = Arc::new(AtomicBool::new(false));
         let metrics = Arc::new(RuntimeMetrics::default());
-        let metrics_clone = Arc::clone(&metrics);
         let host_id = String::from("0123456789abcdef0123456789abcdef");
-        let cfg = DiscoveryConfig {
-            port: base_port,
-            secure_mode: true,
-            pair_code: Some(String::from("ABCDEF12")),
-            host_id: host_id.clone(),
-            host_name: String::from("Studio-PC"),
-            bind_ip: Some(Ipv4Addr::LOCALHOST),
-        };
-        let worker = thread::spawn(move || {
-            run_discovery_responder(stop_clone, cfg, muted, metrics_clone)
-        });
-        thread::sleep(Duration::from_millis(150));
+        let (base_port, worker) = spawn_discovery_responder_for_test(
+            Arc::clone(&stop),
+            Arc::clone(&muted),
+            Arc::clone(&metrics),
+            host_id.clone(),
+            Some(Ipv4Addr::LOCALHOST),
+        );
 
         let socket = UdpSocket::bind(("127.0.0.1", 0)).expect("bind requester");
         socket
-            .set_read_timeout(Some(Duration::from_secs(2)))
+            .set_read_timeout(Some(Duration::from_millis(300)))
             .expect("timeout");
 
         // Probe targeting a different hostId must be ignored.
@@ -3420,13 +3492,31 @@ mod tests {
 
         let mut response_found = None;
         let mut buffer = [0_u8; 2048];
-        for _ in 0..5 {
-            let (size, _) = socket.recv_from(&mut buffer).expect("receive response");
-            let response: serde_json::Value =
-                serde_json::from_slice(&buffer[..size]).expect("decode response");
-            if response["kind"] == "discover_response" {
-                response_found = Some(response);
-                break;
+        let mut attempts = 1_usize;
+        for _ in 0..10 {
+            match socket.recv_from(&mut buffer) {
+                Ok((size, _)) => {
+                    let response: serde_json::Value =
+                        serde_json::from_slice(&buffer[..size]).expect("decode response");
+                    if response["kind"] == "discover_response" {
+                        response_found = Some(response);
+                        break;
+                    }
+                }
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::WouldBlock
+                        || error.kind() == std::io::ErrorKind::TimedOut =>
+                {
+                    if worker.is_finished() {
+                        let res = worker.join().expect("join finished worker");
+                        panic!("discovery worker exited early: {res:?}");
+                    }
+                    attempts += 1;
+                    socket
+                        .send_to(&payload, ("127.0.0.1", base_port + DISCOVERY_PORT_OFFSET))
+                        .expect("resend request");
+                }
+                Err(error) => panic!("receive response: {error:?}"),
             }
         }
 
@@ -3441,7 +3531,11 @@ mod tests {
             response["proof"],
             compute_discovery_proof("ABCDEF12", &host_id, base_port, nonce)
         );
-        assert_eq!(metrics.discovery_requests.load(Ordering::Relaxed), 1);
+        let req_count = metrics.discovery_requests.load(Ordering::Relaxed);
+        assert!(
+            (1..=attempts).contains(&req_count),
+            "expected discovery_requests in 1..={attempts}, got {req_count}"
+        );
         assert_eq!(
             metrics
                 .known_device_names
@@ -3584,30 +3678,21 @@ mod tests {
 
     #[test]
     fn discovery_responder_handles_ping_pong_and_rtt() {
-        let base_port = reserve_discovery_base_port();
-
+        let _guard = DISCOVERY_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let stop = Arc::new(AtomicBool::new(false));
-        let stop_clone = Arc::clone(&stop);
         let muted = Arc::new(AtomicBool::new(true));
-        let muted_clone = Arc::clone(&muted);
         let metrics = Arc::new(RuntimeMetrics::default());
-        let metrics_clone = Arc::clone(&metrics);
-        let cfg = DiscoveryConfig {
-            port: base_port,
-            secure_mode: true,
-            pair_code: Some(String::from("ABCDEF12")),
-            host_id: String::from("0123456789abcdef0123456789abcdef"),
-            host_name: String::from("Studio-PC"),
-            bind_ip: None,
-        };
-        let worker = thread::spawn(move || {
-            run_discovery_responder(stop_clone, cfg, muted_clone, metrics_clone)
-        });
-        thread::sleep(Duration::from_millis(150));
+        let (base_port, worker) = spawn_discovery_responder_for_test(
+            Arc::clone(&stop),
+            Arc::clone(&muted),
+            Arc::clone(&metrics),
+            String::from("0123456789abcdef0123456789abcdef"),
+            None,
+        );
 
         let socket = UdpSocket::bind(("127.0.0.1", 0)).expect("bind pinger");
         socket
-            .set_read_timeout(Some(Duration::from_secs(2)))
+            .set_read_timeout(Some(Duration::from_millis(300)))
             .expect("timeout");
 
         let ping = serde_json::json!({
@@ -3618,14 +3703,35 @@ mod tests {
             "deviceName": "Galaxy S24"
         });
         let payload = serde_json::to_vec(&ping).expect("serialize ping");
-        socket
-            .send_to(&payload, ("127.0.0.1", base_port + DISCOVERY_PORT_OFFSET))
-            .expect("send ping");
 
         let mut buffer = [0_u8; 2048];
-        let (size, _) = socket.recv_from(&mut buffer).expect("receive pong");
-        let pong: serde_json::Value =
-            serde_json::from_slice(&buffer[..size]).expect("decode pong");
+        let mut pong_found = None;
+        for _ in 0..10 {
+            socket
+                .send_to(&payload, ("127.0.0.1", base_port + DISCOVERY_PORT_OFFSET))
+                .expect("send ping");
+            match socket.recv_from(&mut buffer) {
+                Ok((size, _)) => {
+                    let pong: serde_json::Value =
+                        serde_json::from_slice(&buffer[..size]).expect("decode pong");
+                    if pong["kind"] == "pong" {
+                        pong_found = Some(pong);
+                        break;
+                    }
+                }
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::WouldBlock
+                        || error.kind() == std::io::ErrorKind::TimedOut =>
+                {
+                    if worker.is_finished() {
+                        let res = worker.join().expect("join finished worker");
+                        panic!("discovery worker exited early: {res:?}");
+                    }
+                }
+                Err(error) => panic!("receive pong: {error:?}"),
+            }
+        }
+        let pong = pong_found.expect("receive pong before retry limit");
         assert_eq!(pong["kind"], "pong");
         assert_eq!(pong["protocol"], PROTOCOL_NAME);
         assert_eq!(pong["sentAtMs"], 123456);
