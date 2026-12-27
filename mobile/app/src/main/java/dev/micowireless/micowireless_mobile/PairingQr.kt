@@ -12,6 +12,8 @@ object PairingQr {
         val port: Int,
         val pairCode: String,
         val secureMode: Boolean,
+        val hostId: String = "",
+        val hostName: String = "",
     )
 
     fun parse(raw: String): PairingPayload? {
@@ -48,11 +50,16 @@ object PairingQr {
         val code = params["code"]?.trim().orEmpty()
         if (secureMode && code.length < 6) return null
 
+        val hostId = params["id"]?.trim()?.lowercase().orEmpty()
+        val hostName = params["name"]?.trim()?.take(64).orEmpty()
+
         return PairingPayload(
             ip = ip,
             port = port,
             pairCode = code,
             secureMode = secureMode,
+            hostId = hostId,
+            hostName = hostName,
         )
     }
 }

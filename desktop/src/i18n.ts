@@ -70,28 +70,16 @@ export type Translation = {
   vbCableInstalledNotice: string;
   vbCableInstalledDefaultWarn: string;
 
-  usbTitle: string;
-  usbReady: string;
-  usbConnected: string;
-  usbNotConnected: string;
-  usbNoAdb: string;
-  usbSubtitle: string;
-  usbConnectBtn: string;
-  usbConnecting: string;
-  usbRefreshBtn: string;
-  usbDownloadAdb: string;
-  usbDownloadingAdb: string;
-  usbOpenAdbLink: string;
-  usbTetheringFound: (ips: string) => string;
-  usbDevicesDetected: (devices: string) => string;
-  usbTunnelActiveNotice: (port: number) => string;
-  usbAdbInstalledNotice: string;
-  usbHint: string;
+  networkInterfaceLabel: string;
+  networkInterfaceAuto: string;
+  networkInterfaceOffline: (name: string) => string;
+  refreshInterfaces: string;
+  networkInterfaceHint: string;
+  boundInterfaceChip: string;
+  noticeInterfacesRefreshed: string;
 
   codecOpus: string;
   codecPcm16: string;
-  transportWifi: string;
-  transportUsb: string;
   storeBadge: string;
 
   connectionTitle: string;
@@ -228,7 +216,7 @@ const en: Translation = {
   alertOpenDiagnostics: "Open Diagnostics",
 
   pairQrTitle: "Quick Pairing",
-  pairQrSubtitle: "Scan with the Android app to fill IP, port, security mode, and pair code instantly.",
+  pairQrSubtitle: "Scan once on Android to pair this PC. It reconnects automatically across Wi-Fi, USB Tethering, and Hotspot.",
   showQr: "Show QR Code",
   hideQr: "Hide QR Code",
   qrIpLabel: "Network IP for QR",
@@ -259,28 +247,17 @@ const en: Translation = {
   vbCableInstalledDefaultWarn:
     "VB-CABLE setup finished, and Windows switched your default playback device to it. Open Windows Sound Settings to restore your speakers/headphones.",
 
-  usbTitle: "USB Cable Mode (ADB / Tethering)",
-  usbReady: "Tunnel Ready",
-  usbConnected: "Device Found",
-  usbNotConnected: "No USB Device",
-  usbNoAdb: "ADB Missing",
-  usbSubtitle: "Ultra-low latency over USB cable without relying on Wi-Fi.",
-  usbConnectBtn: "Connect via USB (ADB)",
-  usbConnecting: "Setting up tunnel…",
-  usbRefreshBtn: "Refresh USB",
-  usbDownloadAdb: "Download Platform-Tools",
-  usbDownloadingAdb: "Downloading…",
-  usbOpenAdbLink: "Get Platform-Tools",
-  usbTetheringFound: (ips) => `USB Tethering detected: ${ips} (use this IP on Android without ADB).`,
-  usbDevicesDetected: (devices) => `USB device(s): ${devices}`,
-  usbTunnelActiveNotice: (port) => `USB tunnel active (adb reverse tcp:${port}). Select USB mode on Android and tap Start.`,
-  usbAdbInstalledNotice: "Android Platform-Tools installed. Connect your phone with USB Debugging enabled.",
-  usbHint: "Requires USB Debugging enabled on Android (or use USB Tethering without ADB).",
+  networkInterfaceLabel: "Network Interface",
+  networkInterfaceAuto: "Automatic (All interfaces)",
+  networkInterfaceOffline: (name) => `${name} (offline)`,
+  refreshInterfaces: "Refresh",
+  networkInterfaceHint:
+    "Pin a specific interface (e.g. Wi-Fi or USB Tethering) to bypass a corporate VPN, or leave on Automatic.",
+  boundInterfaceChip: "Interface",
+  noticeInterfacesRefreshed: "Network interfaces refreshed.",
 
   codecOpus: "Opus",
   codecPcm16: "PCM16",
-  transportWifi: "Wi-Fi (UDP)",
-  transportUsb: "USB (TCP)",
   storeBadge: "Store",
 
   connectionTitle: "Live Microphone",
@@ -361,7 +338,7 @@ const en: Translation = {
       case "firewall_disabled":
         return `Windows Firewall is disabled on the ${netCat} profile. UDP ${p}/${d} are not blocked by Windows Firewall.`;
       case "allowed_public":
-        return `Inbound UDP ${p}/${d} rule found, but your network profile is Public. Switching Wi-Fi to Private in Windows Settings improves LAN discovery reliability.`;
+        return `Windows Firewall allows inbound UDP ${p}/${d} on the Public profile (works for USB Tethering, Wi-Fi Hotspot, and public networks).`;
       case "allowed_private":
         return `Windows Firewall allows inbound traffic for micOwireless on UDP ${p}/${d} (${netCat} network).`;
       case "unsupported_os":
@@ -434,7 +411,7 @@ const ptBR: Translation = {
   alertOpenDiagnostics: "Ver Diagnóstico",
 
   pairQrTitle: "Pareamento Rápido",
-  pairQrSubtitle: "Escaneie no app Android para preencher IP, porta, modo seguro e código na hora.",
+  pairQrSubtitle: "Escaneie uma vez no Android para parear este PC. Ele reconecta sozinho em Wi-Fi, USB Tethering e Hotspot.",
   showQr: "Mostrar QR Code",
   hideQr: "Ocultar QR Code",
   qrIpLabel: "IP de rede para o QR",
@@ -465,28 +442,17 @@ const ptBR: Translation = {
   vbCableInstalledDefaultWarn:
     "VB-CABLE instalado, mas o Windows trocou sua saída padrão para ele. Abra as Configurações de Som para restaurar seu fone/alto-falante.",
 
-  usbTitle: "Modo Cabo USB (ADB / Ancoragem)",
-  usbReady: "Túnel Ativo",
-  usbConnected: "Aparelho Detectado",
-  usbNotConnected: "Sem Aparelho USB",
-  usbNoAdb: "ADB Ausente",
-  usbSubtitle: "Latência mínima pelo cabo USB, sem depender do Wi-Fi.",
-  usbConnectBtn: "Conectar via USB (ADB)",
-  usbConnecting: "Criando túnel…",
-  usbRefreshBtn: "Atualizar USB",
-  usbDownloadAdb: "Baixar Platform-Tools",
-  usbDownloadingAdb: "Baixando…",
-  usbOpenAdbLink: "Abrir Platform-Tools",
-  usbTetheringFound: (ips) => `Ancoragem USB detectada: ${ips} (use este IP no Android sem ADB).`,
-  usbDevicesDetected: (devices) => `Aparelho(s) USB: ${devices}`,
-  usbTunnelActiveNotice: (port) => `Túnel USB ativo (adb reverse tcp:${port}). Selecione o modo USB no Android e toque em Iniciar.`,
-  usbAdbInstalledNotice: "Android Platform-Tools instalado. Conecte o celular com Depuração USB ativada.",
-  usbHint: "Requer Depuração USB ativada no Android (ou use Ancoragem USB sem ADB).",
+  networkInterfaceLabel: "Interface de Rede",
+  networkInterfaceAuto: "Automático (Todas as interfaces)",
+  networkInterfaceOffline: (name) => `${name} (offline)`,
+  refreshInterfaces: "Atualizar",
+  networkInterfaceHint:
+    "Escolha uma interface específica (ex.: Wi-Fi ou USB Tethering) para evitar VPN corporativa, ou deixe em Automático.",
+  boundInterfaceChip: "Interface",
+  noticeInterfacesRefreshed: "Interfaces de rede atualizadas.",
 
   codecOpus: "Opus",
   codecPcm16: "PCM16",
-  transportWifi: "Wi-Fi (UDP)",
-  transportUsb: "USB (TCP)",
   storeBadge: "Store",
 
   connectionTitle: "Microfone ao Vivo",
@@ -567,7 +533,7 @@ const ptBR: Translation = {
       case "firewall_disabled":
         return `O Firewall do Windows está desativado no perfil ${netCat}. As portas UDP ${p}/${d} não estão bloqueadas pelo Firewall do Windows.`;
       case "allowed_public":
-        return `Regra para UDP ${p}/${d} encontrada, mas o perfil de rede está como Público. Alterar o Wi-Fi para Privado nas Configurações do Windows melhora a descoberta na LAN.`;
+        return `O Firewall do Windows permite tráfego de entrada em UDP ${p}/${d} no perfil Público (funciona em USB Tethering, Hotspot Wi-Fi e redes públicas).`;
       case "allowed_private":
         return `O Firewall do Windows permite tráfego de entrada do micOwireless em UDP ${p}/${d} (rede ${netCat}).`;
       case "unsupported_os":

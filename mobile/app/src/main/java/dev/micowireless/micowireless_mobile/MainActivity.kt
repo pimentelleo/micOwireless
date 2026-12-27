@@ -16,6 +16,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
@@ -61,8 +62,9 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
     private lateinit var btnDiscover: MaterialButton
     private lateinit var btnScanQr: MaterialButton
     private lateinit var progressDiscover: ProgressBar
-    private lateinit var chipGroupTransport: ChipGroup
-    private lateinit var tvUsbModeHint: TextView
+    private lateinit var layoutPairedPc: View
+    private lateinit var tvPairedPcInfo: TextView
+    private lateinit var btnUnpairPc: MaterialButton
     private lateinit var tilTargetIp: View
     private lateinit var etTargetIp: TextInputEditText
     private lateinit var etPort: TextInputEditText
@@ -113,6 +115,8 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
 
     private var currentStatus = StreamForegroundService.currentStatus()
     private var discovering = false
+    private var autoProbing = false
+    private var lastAutoProbeMs = 0L
     private var pendingStartConfig: StreamForegroundService.StreamConfig? = null
     private var hydrating = false
     private var micOptions: List<AudioInputManager.MicOption> = emptyList()
@@ -184,6 +188,13 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
         prefs.targetIp = parsed.ip
         prefs.port = parsed.port
         prefs.secureMode = parsed.secureMode
+        if (parsed.hostId.isNotEmpty()) {
+            prefs.pairedHostId = parsed.hostId
+            prefs.pairedHostName = parsed.hostName
+        } else {
+            prefs.clearPairing()
+        }
+        updatePairedPcUi()
         updateSecurityHint()
         updateEncryptionChip(parsed.secureMode)
         tvStatusMessage.text = getString(R.string.qr_scan_success)
@@ -222,6 +233,8 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
     override fun onResume() {
         super.onResume()
         refreshBatteryOptimizationButton()
+        updatePairedPcUi()
+        maybeAutoLocatePairedDesktop()
     }
 
     override fun onStop() {
@@ -271,8 +284,9 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
         btnDiscover = findViewById(R.id.btnDiscover)
         btnScanQr = findViewById(R.id.btnScanQr)
         progressDiscover = findViewById(R.id.progressDiscover)
-        chipGroupTransport = findViewById(R.id.chipGroupTransport)
-        tvUsbModeHint = findViewById(R.id.tvUsbModeHint)
+        layoutPairedPc = findViewById(R.id.layoutPairedPc)
+        tvPairedPcInfo = findViewById(R.id.tvPairedPcInfo)
+        btnUnpairPc = findViewById(R.id.btnUnpairPc)
         tilTargetIp = findViewById(R.id.tilTargetIp)
         etTargetIp = findViewById(R.id.etTargetIp)
         etPort = findViewById(R.id.etPort)
@@ -350,9 +364,6 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
         }
         chipGroupTheme.check(themeChipId)
         syncLanguageChips()
-        chipGroupTransport.check(
-            if (prefs.transportMode == AppPrefs.TRANSPORT_USB) R.id.chipTransportUsb else R.id.chipTransportWifi,
-        )
         chipGroupCodec.check(
             if (prefs.codec == AppPrefs.CODEC_PCM16) R.id.chipCodecPcm16 else R.id.chipCodecOpus,
         )
@@ -367,7 +378,7 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
         swEchoCancel.isChecked = prefs.echoCancel
         swNoiseSuppress.isChecked = prefs.noiseSuppress
         hydrating = false
-        updateTransportUi()
+        updatePairedPcUi()
         updateCodecUi()
         updateSecurityHint()
         updateTuningPreview()
@@ -424,10 +435,9 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
         }
 
         btnDiscover.setOnClickListener { discoverDesktops() }
-        chipGroupTransport.setOnCheckedStateChangeListener { _, _ ->
-            if (hydrating) return@setOnCheckedStateChangeListener
-            prefs.transportMode = selectedTransportMode()
-            updateTransportUi()
+        btnUnpairPc.setOnClickListener {
+            prefs.clearPairing()
+            updatePairedPcUi()
         }
         chipGroupCodec.setOnCheckedStateChangeListener { _, _ ->
             if (hydrating) return@setOnCheckedStateChangeListener
@@ -543,7 +553,8 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
             inputDeviceId = prefs.inputDeviceId,
             codec = selectedCodec(),
             opusBitrateKbps = selectedOpusBitrateKbps(),
-            transportMode = selectedTransportMode(),
+            pairedHostId = prefs.pairedHostId,
+            pairedHostName = prefs.pairedHostName,
         )
     }
 
@@ -567,7 +578,6 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
         prefs.noiseSuppress = config.noiseSuppress
         prefs.codec = config.codec
         prefs.opusBitrateKbps = config.opusBitrateKbps
-        prefs.transportMode = config.transportMode
 
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
             PackageManager.PERMISSION_GRANTED
@@ -662,9 +672,14 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
         chipGroupDesktops.removeAllViews()
         tvStatusMessage.text = getString(R.string.status_scanning)
 
+        val lastKnownIp = etTargetIp.text?.toString()?.trim()
         discoveryExecutor.execute {
             val result = runCatching {
-                DesktopDiscovery.discoverOnLan(port, deviceName = friendlyDeviceName())
+                DesktopDiscovery.discoverOnLan(
+                    audioPort = port,
+                    deviceName = friendlyDeviceName(),
+                    lastKnownIp = lastKnownIp,
+                )
             }
             mainHandler.post {
                 discovering = false
@@ -699,12 +714,19 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
                 setChipIconResource(R.drawable.ic_stat_mic)
                 chipIconTint = ColorStateList.valueOf(ContextCompat.getColor(this@MainActivity, R.color.brand_primary))
                 setOnClickListener {
+                    hydrating = true
                     etTargetIp.setText(desktop.ip)
                     etPort.setText(desktop.port.toString())
                     swSecureMode.isChecked = desktop.secureRequired
+                    hydrating = false
                     prefs.targetIp = desktop.ip
                     prefs.port = desktop.port
                     prefs.secureMode = desktop.secureRequired
+                    if (desktop.hostId.isNotEmpty()) {
+                        prefs.pairedHostId = desktop.hostId
+                        prefs.pairedHostName = desktop.name
+                    }
+                    updatePairedPcUi()
                     updateSecurityHint()
                     updateEncryptionChip(desktop.secureRequired)
                 }
@@ -733,16 +755,15 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
         }
 
         val editable = !streaming
-        val isUsb = selectedTransportMode() == AppPrefs.TRANSPORT_USB
-        btnDiscover.isEnabled = editable && !discovering && !isUsb
-        btnScanQr.isEnabled = editable && !discovering && !isUsb
-        setChipGroupEnabled(chipGroupTransport, editable)
+        btnDiscover.isEnabled = editable && !discovering
+        btnScanQr.isEnabled = editable && !discovering
+        btnUnpairPc.isEnabled = editable
         setChipGroupEnabled(chipGroupCodec, editable)
         setChipGroupEnabled(chipGroupOpusBitrate, editable)
         tilMicInput.isEnabled = editable
         dropdownMicInput.isEnabled = editable
         btnRefreshMics.isEnabled = editable
-        etTargetIp.isEnabled = editable && !isUsb
+        etTargetIp.isEnabled = editable
         etPort.isEnabled = editable
         swSecureMode.isEnabled = editable
         etPairCode.isEnabled = editable
@@ -793,13 +814,9 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
 
         if (streaming) {
             chipActiveCodec.visibility = View.VISIBLE
-            val codecText = getString(
+            chipActiveCodec.text = getString(
                 if (status.activeCodec == AppPrefs.CODEC_OPUS) R.string.codec_opus else R.string.codec_pcm16,
             )
-            val transportText = getString(
-                if (status.transportMode == AppPrefs.TRANSPORT_USB) R.string.transport_usb else R.string.transport_wifi,
-            )
-            chipActiveCodec.text = "$codecText • $transportText"
 
             btnToggleStream.text = getString(R.string.action_stop_streaming)
             btnToggleStream.setIconResource(android.R.drawable.ic_media_pause)
@@ -825,7 +842,7 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
                 if ((cfg?.channels ?: selectedChannels()) == 1) R.string.label_mono else R.string.label_stereo,
             )
             val ms = cfg?.packetDurationMs ?: selectedDurationMs()
-            val ip = cfg?.effectiveTargetIp ?: etTargetIp.text?.toString().orEmpty()
+            val ip = status.activeTargetIp.ifBlank { cfg?.targetIp ?: etTargetIp.text?.toString().orEmpty() }
             val port = cfg?.port ?: prefs.port
             tvStatusMessage.text = if (muted) {
                 getString(R.string.status_streaming_muted_fmt, ip, port, ms, channelLabel)
@@ -923,7 +940,6 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
             noiseSuppress = swNoiseSuppress.isChecked,
             codec = codec,
             opusBitrateKbps = bitrate,
-            transportMode = selectedTransportMode(),
         )
         val channelLabel = getString(
             if (channels == 1) R.string.label_mono else R.string.label_stereo,
@@ -939,9 +955,7 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
             if (codec == AppPrefs.CODEC_OPUS) config.estimatedUdpBytes else config.packetBytes,
         )
 
-        if (config.transportMode == AppPrefs.TRANSPORT_WIFI &&
-            config.estimatedUdpBytes > StreamForegroundService.StreamConfig.MTU_SAFE_BYTES
-        ) {
+        if (config.estimatedUdpBytes > StreamForegroundService.StreamConfig.MTU_SAFE_BYTES) {
             tvMtuWarning.visibility = View.VISIBLE
             tvMtuWarning.text = getString(R.string.mtu_warning_fmt, config.estimatedUdpBytes)
         } else {
@@ -956,15 +970,60 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
         )
     }
 
-    private fun updateTransportUi() {
-        val isUsb = selectedTransportMode() == AppPrefs.TRANSPORT_USB
-        tvUsbModeHint.visibility = if (isUsb) View.VISIBLE else View.GONE
-        tilTargetIp.visibility = if (isUsb) View.GONE else View.VISIBLE
-        btnDiscover.visibility = if (isUsb) View.GONE else View.VISIBLE
-        btnScanQr.visibility = if (isUsb) View.GONE else View.VISIBLE
-        if (isUsb) {
-            tvDiscoveredLabel.visibility = View.GONE
-            chipGroupDesktops.removeAllViews()
+    private fun updatePairedPcUi(foundIp: String? = null) {
+        val hostId = prefs.pairedHostId
+        if (hostId.isBlank()) {
+            layoutPairedPc.visibility = View.GONE
+            return
+        }
+        val name = prefs.pairedHostName.ifBlank { "micOwireless Desktop" }
+        val ip = foundIp ?: prefs.targetIp
+        layoutPairedPc.visibility = View.VISIBLE
+        tvPairedPcInfo.text = if (foundIp != null) {
+            getString(R.string.paired_pc_found_fmt, name, ip)
+        } else {
+            getString(R.string.paired_pc_fmt, name, ip)
+        }
+    }
+
+    private fun maybeAutoLocatePairedDesktop() {
+        if (currentStatus.isStreaming || discovering || autoProbing) return
+        val hostId = prefs.pairedHostId
+        if (hostId.isBlank()) return
+        val now = SystemClock.elapsedRealtime()
+        if (lastAutoProbeMs != 0L && now - lastAutoProbeMs < 4_000L) return
+        lastAutoProbeMs = now
+
+        val port = prefs.port
+        val pairCode = prefs.pairCode
+        val secure = prefs.secureMode
+        val lastIp = prefs.targetIp
+        val deviceName = friendlyDeviceName()
+        autoProbing = true
+        discoveryExecutor.execute {
+            val found = runCatching {
+                DesktopDiscovery.findPairedDesktop(
+                    audioPort = port,
+                    pairedHostId = hostId,
+                    pairCode = pairCode,
+                    secureMode = secure,
+                    lastKnownIp = lastIp,
+                    deviceName = deviceName,
+                    timeoutMs = 900,
+                )
+            }.getOrNull()
+            mainHandler.post {
+                autoProbing = false
+                if (found != null && !currentStatus.isStreaming && prefs.pairedHostId == hostId) {
+                    prefs.targetIp = found.ip
+                    prefs.port = found.port
+                    hydrating = true
+                    etTargetIp.setText(found.ip)
+                    etPort.setText(found.port.toString())
+                    hydrating = false
+                    updatePairedPcUi(found.ip)
+                }
+            }
         }
     }
 
@@ -984,9 +1043,6 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
         StreamForegroundService.StreamConfig.ERR_CHANNELS -> getString(R.string.err_val_channels)
         else -> getString(R.string.err_invalid_config)
     }
-
-    private fun selectedTransportMode(): String =
-        if (chipGroupTransport.checkedChipId == R.id.chipTransportUsb) AppPrefs.TRANSPORT_USB else AppPrefs.TRANSPORT_WIFI
 
     private fun selectedCodec(): String =
         if (chipGroupCodec.checkedChipId == R.id.chipCodecPcm16) AppPrefs.CODEC_PCM16 else AppPrefs.CODEC_OPUS

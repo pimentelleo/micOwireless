@@ -464,49 +464,32 @@
                             android:text="@string/action_discover" />
                     </LinearLayout>
 
-                    <TextView
+                    <LinearLayout
+                        android:id="@+id/layoutPairedPc"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="10dp"
-                        android:text="@string/label_transport"
-                        android:textColor="@color/text_secondary"
-                        android:textSize="12sp"
-                        android:textStyle="bold" />
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:visibility="gone">
 
-                    <com.google.android.material.chip.ChipGroup
-                        android:id="@+id/chipGroupTransport"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="4dp"
-                        app:chipSpacingHorizontal="8dp"
-                        app:selectionRequired="true"
-                        app:singleSelection="true">
+                        <TextView
+                            android:id="@+id/tvPairedPcInfo"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
 
-                        <com.google.android.material.chip.Chip
-                            android:id="@+id/chipTransportWifi"
-                            style="@style/Widget.Material3.Chip.Filter"
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnUnpairPc"
+                            style="@style/Widget.Material3.Button.TextButton"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:checked="true"
-                            android:text="@string/transport_wifi" />
-
-                        <com.google.android.material.chip.Chip
-                            android:id="@+id/chipTransportUsb"
-                            style="@style/Widget.Material3.Chip.Filter"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:text="@string/transport_usb" />
-                    </com.google.android.material.chip.ChipGroup>
-
-                    <TextView
-                        android:id="@+id/tvUsbModeHint"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:text="@string/hint_usb_mode"
-                        android:textColor="@color/text_secondary"
-                        android:textSize="12sp"
-                        android:visibility="gone" />
+                            android:minHeight="36dp"
+                            android:text="@string/action_unpair" />
+                    </LinearLayout>
 
                     <com.google.android.material.textfield.TextInputLayout
                         android:id="@+id/tilTargetIp"

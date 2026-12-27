@@ -18,7 +18,8 @@ class StreamConfigTest {
         channels: Int = 1,
         codec: String = AppPrefs.CODEC_PCM16,
         opusBitrateKbps: Int = AppPrefs.DEFAULT_OPUS_BITRATE_KBPS,
-        transportMode: String = AppPrefs.TRANSPORT_WIFI,
+        pairedHostId: String = "",
+        pairedHostName: String = "",
     ) = StreamForegroundService.StreamConfig(
         targetIp = targetIp,
         port = port,
@@ -31,7 +32,8 @@ class StreamConfigTest {
         noiseSuppress = true,
         codec = codec,
         opusBitrateKbps = opusBitrateKbps,
-        transportMode = transportMode,
+        pairedHostId = pairedHostId,
+        pairedHostName = pairedHostName,
     )
 
     @Test
@@ -97,21 +99,19 @@ class StreamConfigTest {
     }
 
     @Test
-    fun opusMetricsAndUsbValidation_workAsExpected() {
+    fun opusMetricsAndPairingIdentity_workAsExpected() {
         val opus20 = validConfig(
             packetDurationMs = 20,
             channels = 1,
             codec = AppPrefs.CODEC_OPUS,
             opusBitrateKbps = 64,
+            pairedHostId = "0123456789abcdef0123456789abcdef",
+            pairedHostName = "Studio-PC",
         )
         assertEquals(64.0, opus20.estimatedBitrateKbps, 0.01)
         assertTrue(opus20.estimatedUdpBytes < StreamForegroundService.StreamConfig.MTU_SAFE_BYTES)
-
-        val usbInvalidWifiIp = validConfig(
-            targetIp = "not-an-ip",
-            transportMode = AppPrefs.TRANSPORT_USB,
-        )
-        assertNull(usbInvalidWifiIp.validateErrorCode())
-        assertEquals("127.0.0.1", usbInvalidWifiIp.effectiveTargetIp)
+        assertEquals("0123456789abcdef0123456789abcdef", opus20.pairedHostId)
+        assertEquals("Studio-PC", opus20.pairedHostName)
+        assertNull(opus20.validateErrorCode())
     }
 }

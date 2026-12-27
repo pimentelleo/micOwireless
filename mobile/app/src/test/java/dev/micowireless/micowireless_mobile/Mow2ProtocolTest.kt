@@ -121,7 +121,7 @@ class Mow2ProtocolTest {
     }
 
     @Test
-    fun buildAudioPacket_supportsOpusPayloadFormatAndTcpFraming() {
+    fun buildAudioPacket_supportsOpusPayloadFormat() {
         val key = Mow2Protocol.derivePairingKey("OPUS9999")
         val opusBytes = ByteArray(120) { (it * 3).toByte() }
         val packet = Mow2Protocol.buildAudioPacket(
@@ -136,11 +136,28 @@ class Mow2ProtocolTest {
         )
         val header = ByteBuffer.wrap(packet, 0, 28).order(ByteOrder.LITTLE_ENDIAN)
         assertEquals(Mow2Protocol.PAYLOAD_FORMAT_OPUS, header.getShort(26))
+    }
 
-        val framed = Mow2Protocol.wrapTcpFrame(Mow2Protocol.TCP_FRAME_AUDIO, packet)
-        val parsed = Mow2Protocol.readTcpFrame(framed.inputStream())
-        assertTrue(parsed != null)
-        assertEquals(Mow2Protocol.TCP_FRAME_AUDIO, parsed!!.first)
-        assertArrayEquals(packet, parsed.second)
+    @Test
+    fun computeDiscoveryProof_matchesRustVectorAndChecksConstantTime() {
+        val proof = Mow2Protocol.computeDiscoveryProof(
+            pairCode = "ABCDEF12",
+            hostId = "0123456789abcdef0123456789abcdef",
+            port = 49000,
+            nonce = "deadbeefcafebabe",
+        )
+        assertEquals(
+            "4ccbf2fde2a7dba33a94813fcd672e3908f7360ae40605ff3af9f0c2f4d69426",
+            proof,
+        )
+        val wrong = Mow2Protocol.computeDiscoveryProof(
+            pairCode = "WRONG123",
+            hostId = "0123456789abcdef0123456789abcdef",
+            port = 49000,
+            nonce = "deadbeefcafebabe",
+        )
+        assertTrue(Mow2Protocol.constantTimeEquals(proof, proof))
+        assertTrue(!Mow2Protocol.constantTimeEquals(proof, wrong))
+        assertEquals(16, Mow2Protocol.generateNonceHex().length)
     }
 }

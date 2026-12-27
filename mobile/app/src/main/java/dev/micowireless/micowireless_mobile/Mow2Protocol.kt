@@ -1,11 +1,11 @@
 package dev.micowireless.micowireless_mobile
 
-import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
 import java.security.SecureRandom
 import javax.crypto.Cipher
+import javax.crypto.Mac
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 import kotlin.math.abs
@@ -17,8 +17,6 @@ object Mow2Protocol {
     const val PROTOCOL_FLAG_ENCRYPTED: Byte = 0x01
     const val PAYLOAD_FORMAT_PCM16: Short = 1
     const val PAYLOAD_FORMAT_OPUS: Short = 2
-    const val TCP_FRAME_AUDIO: Byte = 0x01
-    const val TCP_FRAME_CONTROL: Byte = 0x02
     const val HEADER_LEN: Int = 28
     const val POLY1305_TAG_LEN: Int = 16
     const val NONCE_LEN: Int = 12
@@ -125,42 +123,40 @@ object Mow2Protocol {
         return packet
     }
 
-    fun wrapTcpFrame(frameType: Byte, payload: ByteArray): ByteArray {
-        require(payload.size <= MAX_PAYLOAD_LEN) {
-            "TCP frame payload too large: ${payload.size}"
-        }
-        val out = ByteArray(3 + payload.size)
-        out[0] = frameType
-        out[1] = (payload.size and 0xFF).toByte()
-        out[2] = ((payload.size ushr 8) and 0xFF).toByte()
-        System.arraycopy(payload, 0, out, 3, payload.size)
-        return out
+    fun generateNonceHex(bytes: Int = 8): String {
+        val raw = ByteArray(bytes.coerceIn(8, 32))
+        secureRandom.nextBytes(raw)
+        return toHexLower(raw)
     }
 
-    fun readTcpFrame(input: InputStream): Pair<Byte, ByteArray>? {
-        val header = ByteArray(3)
-        if (!readFully(input, header)) {
-            return null
-        }
-        val frameType = header[0]
-        val length = (header[1].toInt() and 0xFF) or ((header[2].toInt() and 0xFF) shl 8)
-        val payload = ByteArray(length)
-        if (length > 0 && !readFully(input, payload)) {
-            return null
-        }
-        return Pair(frameType, payload)
+    fun computeDiscoveryProof(
+        pairCode: String,
+        hostId: String,
+        port: Int,
+        nonce: String,
+    ): String {
+        val keyBytes = pairCode.trim().toByteArray(Charsets.UTF_8)
+        val message = "mow2-discover-v1|$hostId|$port|$nonce".toByteArray(Charsets.UTF_8)
+        val mac = Mac.getInstance("HmacSHA256")
+        mac.init(SecretKeySpec(keyBytes, "HmacSHA256"))
+        return toHexLower(mac.doFinal(message))
     }
 
-    private fun readFully(input: InputStream, target: ByteArray): Boolean {
-        var offset = 0
-        while (offset < target.size) {
-            val read = input.read(target, offset, target.size - offset)
-            if (read < 0) {
-                return false
-            }
-            offset += read
+    fun constantTimeEquals(a: String, b: String): Boolean =
+        MessageDigest.isEqual(
+            a.toByteArray(Charsets.UTF_8),
+            b.toByteArray(Charsets.UTF_8),
+        )
+
+    private fun toHexLower(bytes: ByteArray): String {
+        val hex = "0123456789abcdef"
+        val out = CharArray(bytes.size * 2)
+        for (i in bytes.indices) {
+            val v = bytes[i].toInt() and 0xFF
+            out[i * 2] = hex[v ushr 4]
+            out[i * 2 + 1] = hex[v and 0x0F]
         }
-        return true
+        return String(out)
     }
 
     fun computePcm16Level(pcmBytes: ByteArray): Float {

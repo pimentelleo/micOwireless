@@ -2,10 +2,10 @@
 
 This repository deliberately keeps **two separate Windows distribution channels**:
 
-| Channel | How it is built | Auto-updater | VB-CABLE & ADB |
+| Channel | How it is built | Auto-updater | VB-CABLE |
 | --- | --- | --- | --- |
-| **GitHub Releases (public)** | Automated via `.github/workflows/release.yml` (`.exe`, `.msi`, portable `.zip`) | Enabled (`tauri-plugin-updater` + `latest.json`) | 1-click official download helpers |
-| **Microsoft Store (MSIX)** | Built **manually locally** via `desktop/msstore/build-msix.ps1` (`--features ms-store`) | **Disabled** (Microsoft Store manages updates) | Opens official websites (`vb-audio.com`, `developer.android.com`) |
+| **GitHub Releases (public)** | Automated via `.github/workflows/release.yml` (`.exe`, `.msi`, portable `.zip`) | Enabled (`tauri-plugin-updater` + `latest.json`) | 1-click official download helper |
+| **Microsoft Store (MSIX)** | Built **manually locally** via `desktop/msstore/build-msix.ps1` (`--features ms-store`) | **Disabled** (Microsoft Store manages updates) | Opens official website (`vb-audio.com`) |
 
 This ensures compliance with Microsoft Store policies (which forbid Store-distributed MSIX packages from downloading/executing external installers or self-updating outside the Store).
 
@@ -26,7 +26,7 @@ Run from PowerShell:
 ```powershell
 cd desktop\msstore
 .\build-msix.ps1 `
-  -Version "0.8.0" `
+  -Version "0.9.0" `
   -IdentityName "YOUR.PARTNERCENTER.IDENTITY" `
   -Publisher "CN=YOUR-PUBLISHER-GUID" `
   -PublisherDisplayName "Your Display Name"

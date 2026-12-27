@@ -13,10 +13,9 @@
     <string name="tab_advanced">Advanced</string>
     <string name="tile_label">micOwireless</string>
     <string name="section_connection">Connection</string>
-    <string name="label_transport">Transport</string>
-    <string name="transport_wifi">Wi-Fi (UDP)</string>
-    <string name="transport_usb">USB (Cable)</string>
-    <string name="hint_usb_mode">USB mode connects to 127.0.0.1 via adb reverse. Click "Connect via USB (ADB)" on Desktop first.</string>
+    <string name="paired_pc_fmt">Paired: %1$s (%2$s)</string>
+    <string name="paired_pc_found_fmt">Paired: %1$s • Found at %2$s</string>
+    <string name="action_unpair">Unpair</string>
     <string name="label_codec">Audio Codec</string>
     <string name="codec_opus">Opus</string>
     <string name="codec_pcm16">PCM16</string>
@@ -32,7 +31,7 @@
     <string name="action_discover">Discover</string>
     <string name="action_scan_qr">Scan QR</string>
     <string name="qr_scan_prompt">Point camera at the QR code on micOwireless Desktop</string>
-    <string name="qr_scan_success">Desktop pairing info loaded from QR code.</string>
+    <string name="qr_scan_success">Desktop paired from QR code. It will reconnect automatically across networks.</string>
     <string name="qr_scan_invalid">Invalid micOwireless pairing QR code.</string>
     <string name="chip_latency_fmt">Ping: %1$d ms</string>
     <string name="warn_desktop_unreachable">Desktop is not responding to heartbeat pings. Check if the PC receiver is still running.</string>

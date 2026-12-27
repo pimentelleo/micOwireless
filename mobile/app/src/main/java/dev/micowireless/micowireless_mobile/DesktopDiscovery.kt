@@ -2,7 +2,9 @@ package dev.micowireless.micowireless_mobile
 
 import java.net.DatagramPacket
 import java.net.DatagramSocket
+import java.net.Inet4Address
 import java.net.InetAddress
+import java.net.NetworkInterface
 import java.net.SocketTimeoutException
 
 object DesktopDiscovery {
@@ -15,10 +17,12 @@ object DesktopDiscovery {
     private const val MAX_RESPONSE_BYTES = 4096
 
     data class DiscoveredDesktop(
+        val hostId: String = "",
         val name: String,
         val ip: String,
         val port: Int,
         val secureRequired: Boolean,
+        val proof: String = "",
     )
 
     data class PongResponse(
@@ -61,14 +65,27 @@ object DesktopDiscovery {
         return PongResponse(sentAtMs = sentAtMs, running = running, muted = muted)
     }
 
-    fun buildRequestPayload(deviceName: String? = null): ByteArray {
+    fun buildRequestPayload(
+        deviceName: String? = null,
+        targetHostId: String? = null,
+        nonce: String? = null,
+    ): ByteArray {
+        val sb = StringBuilder(96)
+        sb.append("""{"kind":"$DISCOVERY_REQUEST_KIND","protocol":"$PROTOCOL_NAME"""")
         val cleanName = deviceName?.trim()?.take(64).orEmpty()
-        val json = if (cleanName.isNotEmpty()) {
-            """{"kind":"$DISCOVERY_REQUEST_KIND","protocol":"$PROTOCOL_NAME","deviceName":"${escapeJsonString(cleanName)}"}"""
-        } else {
-            """{"kind":"$DISCOVERY_REQUEST_KIND","protocol":"$PROTOCOL_NAME"}"""
+        if (cleanName.isNotEmpty()) {
+            sb.append(""","deviceName":"${escapeJsonString(cleanName)}"""")
         }
-        return json.toByteArray(Charsets.UTF_8)
+        val cleanTarget = targetHostId?.trim()?.lowercase().orEmpty()
+        if (cleanTarget.isNotEmpty()) {
+            sb.append(""","targetHostId":"${escapeJsonString(cleanTarget)}"""")
+        }
+        val cleanNonce = nonce?.trim().orEmpty()
+        if (cleanNonce.isNotEmpty()) {
+            sb.append(""","nonce":"${escapeJsonString(cleanNonce)}"""")
+        }
+        sb.append('}')
+        return sb.toString().toByteArray(Charsets.UTF_8)
     }
 
     fun parseResponse(jsonText: String, sourceIp: String): DiscoveredDesktop? {
@@ -88,48 +105,128 @@ object DesktopDiscovery {
             return null
         }
 
+        val hostId = extractJsonString(trimmed, "hostId")?.trim()?.lowercase().orEmpty()
         val name = extractJsonString(trimmed, "name")
             ?.takeIf { it.isNotBlank() }
             ?: "micOwireless Desktop"
         val secureRequired = extractJsonBoolean(trimmed, "secureRequired") ?: false
+        val preferredIp = extractJsonString(trimmed, "preferredIp")?.trim()
+        val effectiveIp = preferredIp
+            ?.takeIf { StreamForegroundService.StreamConfig.isValidIpv4(it) }
+            ?: sourceIp
+        val proof = extractJsonString(trimmed, "proof")?.trim()?.lowercase().orEmpty()
 
         return DiscoveredDesktop(
+            hostId = hostId,
             name = name,
-            ip = sourceIp,
+            ip = effectiveIp,
             port = port,
             secureRequired = secureRequired,
+            proof = proof,
         )
+    }
+
+    internal fun computeDirectedBroadcast(ip: ByteArray, prefixLength: Int): ByteArray? {
+        if (ip.size != 4 || prefixLength !in 1..30) return null
+        val mask = (-1) shl (32 - prefixLength)
+        val ipInt = ((ip[0].toInt() and 0xFF) shl 24) or
+            ((ip[1].toInt() and 0xFF) shl 16) or
+            ((ip[2].toInt() and 0xFF) shl 8) or
+            (ip[3].toInt() and 0xFF)
+        val bcast = ipInt or mask.inv()
+        return byteArrayOf(
+            ((bcast ushr 24) and 0xFF).toByte(),
+            ((bcast ushr 16) and 0xFF).toByte(),
+            ((bcast ushr 8) and 0xFF).toByte(),
+            (bcast and 0xFF).toByte(),
+        )
+    }
+
+    fun collectProbeTargets(lastKnownIp: String? = null): List<InetAddress> {
+        val targets = LinkedHashMap<String, InetAddress>()
+        val trimmedLast = lastKnownIp?.trim().orEmpty()
+        if (trimmedLast.isNotEmpty() && StreamForegroundService.StreamConfig.isValidIpv4(trimmedLast)) {
+            runCatching { InetAddress.getByName(trimmedLast) }.getOrNull()?.let { addr ->
+                addr.hostAddress?.let { targets[it] = addr }
+            }
+        }
+
+        runCatching {
+            val interfaces = NetworkInterface.getNetworkInterfaces()
+            while (interfaces != null && interfaces.hasMoreElements()) {
+                val iface = interfaces.nextElement()
+                if (!iface.isUp || iface.isLoopback) continue
+                for (ifAddr in iface.interfaceAddresses) {
+                    val addr = ifAddr.address
+                    if (addr !is Inet4Address || addr.isLoopbackAddress) continue
+                    val bcast = ifAddr.broadcast
+                        ?: computeDirectedBroadcast(addr.address, ifAddr.networkPrefixLength.toInt())
+                            ?.let { runCatching { InetAddress.getByAddress(it) }.getOrNull() }
+                    val key = bcast?.hostAddress ?: continue
+                    if (!targets.containsKey(key)) {
+                        targets[key] = bcast
+                    }
+                }
+            }
+        }
+
+        runCatching { InetAddress.getByName("255.255.255.255") }.getOrNull()?.let { addr ->
+            addr.hostAddress?.let { key ->
+                if (!targets.containsKey(key)) {
+                    targets[key] = addr
+                }
+            }
+        }
+
+        return targets.values.toList()
     }
 
     fun discoverOnLan(
         audioPort: Int,
         timeoutMs: Int = 1800,
         deviceName: String? = null,
+        lastKnownIp: String? = null,
     ): List<DiscoveredDesktop> {
         require(audioPort in 1..65534) {
             "Use a valid port between 1 and 65534."
         }
 
         val discovered = LinkedHashMap<String, DiscoveredDesktop>()
+        val discoveryPort = audioPort + DISCOVERY_PORT_OFFSET
+        val targets = collectProbeTargets(lastKnownIp)
         val socket = DatagramSocket()
         try {
             socket.broadcast = true
-            socket.soTimeout = 250
+            socket.soTimeout = 200
 
             val request = buildRequestPayload(deviceName)
-            val broadcastAddr = InetAddress.getByName("255.255.255.255")
-            socket.send(DatagramPacket(request, request.size, broadcastAddr, audioPort + DISCOVERY_PORT_OFFSET))
+            for (target in targets) {
+                runCatching {
+                    socket.send(DatagramPacket(request, request.size, target, discoveryPort))
+                }
+            }
 
             val buffer = ByteArray(MAX_RESPONSE_BYTES)
-            val deadlineNs = System.nanoTime() + timeoutMs * 1_000_000L
+            val startNs = System.nanoTime()
+            val deadlineNs = startNs + timeoutMs * 1_000_000L
+            var resent = false
             while (System.nanoTime() < deadlineNs) {
+                if (!resent && System.nanoTime() - startNs >= 450_000_000L) {
+                    resent = true
+                    for (target in targets) {
+                        runCatching {
+                            socket.send(DatagramPacket(request, request.size, target, discoveryPort))
+                        }
+                    }
+                }
                 val packet = DatagramPacket(buffer, buffer.size)
                 try {
                     socket.receive(packet)
                     val text = String(packet.data, packet.offset, packet.length, Charsets.UTF_8)
                     val sourceIp = packet.address?.hostAddress ?: continue
                     val desktop = parseResponse(text, sourceIp) ?: continue
-                    discovered["${desktop.ip}:${desktop.port}"] = desktop
+                    val key = desktop.hostId.ifEmpty { "${desktop.ip}:${desktop.port}" }
+                    discovered[key] = desktop
                 } catch (_: SocketTimeoutException) {
                     // Continue waiting until deadline.
                 }
@@ -139,6 +236,83 @@ object DesktopDiscovery {
         }
 
         return discovered.values.sortedBy { it.name.lowercase() }
+    }
+
+    fun findPairedDesktop(
+        audioPort: Int,
+        pairedHostId: String,
+        pairCode: String,
+        secureMode: Boolean,
+        lastKnownIp: String? = null,
+        deviceName: String? = null,
+        timeoutMs: Int = 1200,
+    ): DiscoveredDesktop? {
+        val normalizedHostId = pairedHostId.trim().lowercase()
+        if (normalizedHostId.isEmpty() || audioPort !in 1..65534) {
+            return null
+        }
+
+        val trimmedCode = pairCode.trim()
+        val requireProof = secureMode || trimmedCode.length >= 6
+        val nonce = Mow2Protocol.generateNonceHex()
+        val request = buildRequestPayload(
+            deviceName = deviceName,
+            targetHostId = normalizedHostId,
+            nonce = nonce,
+        )
+        val discoveryPort = audioPort + DISCOVERY_PORT_OFFSET
+        val targets = collectProbeTargets(lastKnownIp)
+        val socket = DatagramSocket()
+        try {
+            socket.broadcast = true
+            socket.soTimeout = 180
+
+            for (target in targets) {
+                runCatching {
+                    socket.send(DatagramPacket(request, request.size, target, discoveryPort))
+                }
+            }
+
+            val buffer = ByteArray(MAX_RESPONSE_BYTES)
+            val startNs = System.nanoTime()
+            val deadlineNs = startNs + timeoutMs * 1_000_000L
+            var resent = false
+            while (System.nanoTime() < deadlineNs) {
+                if (!resent && System.nanoTime() - startNs >= 350_000_000L) {
+                    resent = true
+                    for (target in targets) {
+                        runCatching {
+                            socket.send(DatagramPacket(request, request.size, target, discoveryPort))
+                        }
+                    }
+                }
+                val packet = DatagramPacket(buffer, buffer.size)
+                try {
+                    socket.receive(packet)
+                    val text = String(packet.data, packet.offset, packet.length, Charsets.UTF_8)
+                    val sourceIp = packet.address?.hostAddress ?: continue
+                    val desktop = parseResponse(text, sourceIp) ?: continue
+                    if (desktop.hostId != normalizedHostId) continue
+                    if (requireProof) {
+                        if (trimmedCode.length < 6 || desktop.proof.isEmpty()) continue
+                        val expected = Mow2Protocol.computeDiscoveryProof(
+                            pairCode = trimmedCode,
+                            hostId = desktop.hostId,
+                            port = desktop.port,
+                            nonce = nonce,
+                        )
+                        if (!Mow2Protocol.constantTimeEquals(desktop.proof, expected)) continue
+                    }
+                    return desktop
+                } catch (_: SocketTimeoutException) {
+                    // Continue waiting until deadline.
+                }
+            }
+        } finally {
+            socket.close()
+        }
+
+        return null
     }
 
     private fun extractJsonString(json: String, key: String): String? {

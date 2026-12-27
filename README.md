@@ -1,6 +1,6 @@
 # micOwireless
 
-Open-source wireless & USB microphone system inspired by WoMIC, featuring native Kotlin Android capture, Rust/Tauri Windows receiver, Opus/PCM16 codecs, QR code pairing, and `ChaCha20-Poly1305` encryption.
+Open-source wireless microphone system inspired by WoMIC, featuring native Kotlin Android capture, Rust/Tauri Windows receiver, Opus/PCM16 codecs, identity-based QR pairing with multi-interface auto-discovery, Desktop network interface binding, and `ChaCha20-Poly1305` encryption.
 
 <p align="left">
   <a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22dev.micowireless.micowireless_mobile%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2Fpimentelleo%2FmicOwireless%22%2C%22author%22%3A%22pimentelleo%22%2C%22name%22%3A%22MicOWireless%22%7D">
@@ -21,7 +21,8 @@ Open-source wireless & USB microphone system inspired by WoMIC, featuring native
 
 - **Two apps working together:** Android (microphone sender, 100% native Kotlin) + Windows (audio receiver, Rust + Tauri v2 + React).
 - **Opus & PCM16 codecs:** Low-bandwidth `Opus` (32 / 64 / 96 / 128 kbps) via native Android `MediaCodec` and pure-Rust `rusty-opus` decoder with PLC (automatic fallback to `PCM16` on Android 9).
-- **Wi-Fi (UDP) & USB Cable (TCP / ADB):** Stream over local Wi-Fi with discovery + latency heartbeat, or over USB cable via `adb reverse` (`127.0.0.1`) or USB Tethering.
+- **Pair once, reconnect on any network:** Identity-based pairing (`host_id` + HMAC-SHA256 authenticated UDP discovery across all IPv4 interfaces) automatically reconnects over Wi-Fi, USB Tethering, or Android Wi-Fi Hotspot — no ADB or separate USB mode needed.
+- **Desktop Network Interface selection:** Pin the receiver to a specific interface (`Interface [IP]`) to bypass corporate full-tunnel VPNs, or leave on **Automatic**.
 - **End-to-end encryption:** Optional `ChaCha20-Poly1305` AEAD using a persisted pairing code (or instant **QR Code pairing**).
 - **Product polish:**
   - Persistent settings, single-instance guard, system tray, minimize-to-tray, and Windows autostart.
@@ -58,14 +59,15 @@ To route phone audio into Discord, Meet, Zoom, Teams, or OBS without speaker fee
 
 ### Pairing & streaming
 
-1. **Wi-Fi mode (default):** Start the receiver on Desktop, click **Show QR Code**, and tap **Scan QR** on Android (or tap **Discover**). Tap **Start Streaming**.
-2. **USB mode (lowest latency):** Connect via USB cable with **USB Debugging** enabled, click **Connect via USB (ADB)** on Desktop, select **USB (Cable)** on Android, and tap **Start Streaming**. *(Alternatively, enable **USB Tethering** without ADB and use the highlighted IP.)*
-3. In Discord / OBS / Meet, select **CABLE Output** (or your virtual cable output) as your microphone input.
+1. On Desktop, optionally choose a **Network Interface** (`Interface [IP]`) if you use a corporate VPN or multiple adapters, then click **Start Receiver**.
+2. Click **Show QR Code** on Desktop and tap **Scan QR** on Android (or tap **Discover**). This pairs your PC identity (`host_id`) and pairing code.
+3. Tap **Start Streaming**. After pairing once, Android automatically rediscovers your PC whenever the IP changes — whether over Wi-Fi, **USB Tethering**, or **Wi-Fi Hotspot**.
+4. In Discord / OBS / Meet, select **CABLE Output** (or your virtual cable output) as your microphone input.
 
 ## Repository layout & docs
 
-- `mobile/` — Native Kotlin Android app (Material 3 DayNight XML, `StreamForegroundService`, `OpusAudioEncoder`, `QrScanActivity`, `StreamTileService`)
-- `desktop/` — Tauri v2 app (Rust backend with `rusty-opus` + `cpal` + UDP/TCP + React/TypeScript UI)
+- `mobile/` — Native Kotlin Android app (Material 3 DayNight XML, `StreamForegroundService`, `OpusAudioEncoder`, `DesktopDiscovery`, `QrScanActivity`, `StreamTileService`)
+- `desktop/` — Tauri v2 app (Rust backend with `rusty-opus` + `cpal` + UDP + React/TypeScript UI)
 - `desktop/msstore/` — Manual Microsoft Store MSIX packaging script (`--features ms-store`, no self-updater)
 - `docs/RELEASE.md`, `docs/MICROSOFT_STORE.md`, `docs/E2E_VALIDATION_MATRIX.md`, `docs/SIGNPATH_READINESS.md`
 - `PRIVACY_POLICY.md`, `CODE_SIGNING_POLICY.md`
@@ -74,7 +76,7 @@ To route phone audio into Discord, Meet, Zoom, Teams, or OBS without speaker fee
 
 - 28-byte little-endian header: `"MOW2"`, version `2`, flags (`0x01` encrypted), `u16` payload len, `u32` seq, `u64` session ID, `u32` sample rate (`48000`), `u16` channels (`1`/`2`), `u16` payload format (`1` = PCM16, `2` = Opus).
 - Optional AEAD encryption: `ChaCha20-Poly1305`, key = `SHA-256(pair_code.trim())`, 12-byte nonce = `session_id LE || seq LE`, AAD = 28-byte header.
-- Transports: UDP on `port` + UDP discovery/heartbeat on `port + 1`, OR TCP framed (`[type: u8, len: u16 LE, payload]`) on `port` for USB `adb reverse`.
+- Transport & discovery: UDP audio on `port` (optionally bound to the chosen interface IP) + UDP discovery/heartbeat on `port + 1` with `host_id` matching and HMAC-SHA256 challenge-response proof (`mow2-discover-v1|<host_id>|<port>|<nonce>`).
 
 ## Development checks
 

@@ -61,7 +61,8 @@ class StreamTileService : TileService(), StreamForegroundService.StateListener {
             inputDeviceId = prefs.inputDeviceId,
             codec = prefs.codec,
             opusBitrateKbps = prefs.opusBitrateKbps,
-            transportMode = prefs.transportMode,
+            pairedHostId = prefs.pairedHostId,
+            pairedHostName = prefs.pairedHostName,
         )
         if (config.validateError() != null) {
             openMainActivity()

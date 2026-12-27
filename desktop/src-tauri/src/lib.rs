@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::{Read, Write};
-use std::net::{IpAddr, TcpListener, TcpStream, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, TcpListener, TcpStream, UdpSocket};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
@@ -32,9 +32,6 @@ const DEFAULT_PORT: u16 = 49_000;
 #[cfg(all(target_os = "windows", not(feature = "ms-store")))]
 const VBCABLE_FALLBACK_URL: &str =
     "https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack46.zip";
-#[cfg(all(target_os = "windows", not(feature = "ms-store")))]
-const PLATFORM_TOOLS_URL: &str =
-    "https://dl.google.com/android/repository/platform-tools-latest-windows.zip";
 const SINGLE_INSTANCE_ADDR: &str = "127.0.0.1:49199";
 const AUTOSTART_REG_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 const AUTOSTART_VALUE_NAME: &str = "micOwireless Desktop";
@@ -46,8 +43,6 @@ const PROTOCOL_HEADER_LEN: usize = 28;
 const PROTOCOL_FLAG_ENCRYPTED: u8 = 0x01;
 const PROTOCOL_PAYLOAD_PCM16: u16 = 1;
 const PROTOCOL_PAYLOAD_OPUS: u16 = 2;
-const TCP_FRAME_AUDIO: u8 = 0x01;
-const TCP_FRAME_CONTROL: u8 = 0x02;
 const OPUS_MAX_FRAME_SIZE: usize = 5760;
 const DEFAULT_OPUS_FRAME_SAMPLES: usize = 960;
 
@@ -71,7 +66,6 @@ struct ConnectedClientState {
     channels: u16,
     encrypted: bool,
     codec: &'static str,
-    transport: &'static str,
     last_packet_at: Instant,
 }
 
@@ -97,9 +91,10 @@ struct AudioRuntime {
     stop: Arc<AtomicBool>,
     worker: JoinHandle<()>,
     udp_worker: JoinHandle<()>,
-    tcp_worker: JoinHandle<()>,
     discovery_worker: JoinHandle<()>,
     metrics: Arc<RuntimeMetrics>,
+    active_bind_ip: Option<String>,
+    active_bind_interface: Option<String>,
 }
 
 struct TrayHandles {
@@ -115,6 +110,8 @@ struct TrayHandles {
 struct DesktopSettings {
     port: u16,
     selected_device: String,
+    selected_interface: String,
+    host_id: String,
     secure_mode: bool,
     pair_code: String,
     jitter_startup_packets: usize,
@@ -133,6 +130,8 @@ impl Default for DesktopSettings {
         Self {
             port: DEFAULT_PORT,
             selected_device: String::new(),
+            selected_interface: String::new(),
+            host_id: String::new(),
             secure_mode: true,
             pair_code: String::new(),
             jitter_startup_packets: DEFAULT_JITTER_STARTUP_PACKETS,
@@ -152,6 +151,13 @@ impl DesktopSettings {
     fn normalized(mut self) -> Self {
         if self.port == 0 || self.port == u16::MAX {
             self.port = DEFAULT_PORT;
+        }
+        self.selected_interface = self.selected_interface.trim().to_string();
+        let trimmed_host_id = self.host_id.trim();
+        if trimmed_host_id.len() < 16 || !trimmed_host_id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            self.host_id = generate_host_id();
+        } else {
+            self.host_id = trimmed_host_id.to_ascii_lowercase();
         }
         self.pair_code = self.pair_code.trim().to_string();
         if self.pair_code.len() < 6 {
@@ -192,6 +198,16 @@ impl DesktopSettings {
                     Some(trimmed.to_string())
                 }
             },
+            selected_interface: {
+                let trimmed = self.selected_interface.trim();
+                if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
+                    None
+                } else {
+                    Some(trimmed.to_string())
+                }
+            },
+            host_id: self.host_id.clone(),
+            host_name: resolve_host_name(),
             secure_mode: self.secure_mode,
             pair_code: if self.secure_mode {
                 Some(self.pair_code.trim().to_string())
@@ -237,11 +253,24 @@ impl Default for AppState {
 struct ReceiverConfig {
     port: u16,
     device_name: Option<String>,
+    selected_interface: Option<String>,
+    host_id: String,
+    host_name: String,
     secure_mode: bool,
     pair_code: Option<String>,
     jitter_startup_packets: usize,
     jitter_max_pending_packets: usize,
     max_buffer_samples: usize,
+}
+
+#[derive(Clone)]
+struct DiscoveryConfig {
+    port: u16,
+    secure_mode: bool,
+    pair_code: Option<String>,
+    host_id: String,
+    host_name: String,
+    bind_ip: Option<Ipv4Addr>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -304,7 +333,6 @@ struct ConnectedPhone {
     channels: u16,
     encrypted: bool,
     codec: String,
-    transport: String,
     last_seen_ms: u64,
 }
 
@@ -324,6 +352,8 @@ struct ReceiverStatus {
     decrypt_failures: usize,
     parse_errors: usize,
     discovery_requests: usize,
+    active_bind_ip: Option<String>,
+    active_bind_interface: Option<String>,
     connected_phone: Option<ConnectedPhone>,
     last_error: Option<String>,
 }
@@ -363,15 +393,18 @@ struct FirewallStatus {
     fix_command: String,
 }
 
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct NetworkInterfaceInfo {
+    name: String,
+    ip: String,
+}
+
 #[derive(Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
-struct UsbStatus {
-    adb_available: bool,
-    adb_path: Option<String>,
-    devices: Vec<String>,
-    tunnel_active: bool,
-    port: u16,
-    usb_tethering_ips: Vec<String>,
+struct HostInfo {
+    host_id: String,
+    host_name: String,
 }
 
 #[derive(Serialize)]
@@ -379,10 +412,15 @@ struct UsbStatus {
 struct DiscoveryResponse {
     kind: &'static str,
     protocol: &'static str,
-    name: &'static str,
+    host_id: String,
+    name: String,
     port: u16,
     secure_required: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    preferred_ip: Option<String>,
     ips: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    proof: Option<String>,
 }
 
 #[derive(Debug)]
@@ -410,7 +448,6 @@ struct IncomingPacket {
     raw: Vec<u8>,
     source_ip: String,
     source_port: u16,
-    transport: &'static str,
 }
 
 struct JitterBuffer {
@@ -732,6 +769,66 @@ fn generate_pair_code(length: usize) -> String {
         .into_iter()
         .map(|b| ALPHABET[(b as usize) % ALPHABET.len()] as char)
         .collect()
+}
+
+fn to_hex_lower(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
+fn generate_host_id() -> String {
+    let mut bytes = [0_u8; 16];
+    OsRng.fill_bytes(&mut bytes);
+    to_hex_lower(&bytes)
+}
+
+fn resolve_host_name() -> String {
+    let candidate = std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .ok()
+        .map(|value| value.trim().chars().take(64).collect::<String>())
+        .unwrap_or_default();
+    if candidate.is_empty() {
+        String::from("micOwireless Desktop")
+    } else {
+        candidate
+    }
+}
+
+fn compute_discovery_proof(pair_code: &str, host_id: &str, port: u16, nonce: &str) -> String {
+    let key_bytes = pair_code.trim().as_bytes();
+    let message = format!("mow2-discover-v1|{host_id}|{port}|{nonce}");
+
+    let mut key_block = [0_u8; 64];
+    if key_bytes.len() > 64 {
+        let hashed = Sha256::digest(key_bytes);
+        key_block[..32].copy_from_slice(&hashed);
+    } else {
+        key_block[..key_bytes.len()].copy_from_slice(key_bytes);
+    }
+
+    let mut ipad = [0x36_u8; 64];
+    let mut opad = [0x5c_u8; 64];
+    for i in 0..64 {
+        ipad[i] ^= key_block[i];
+        opad[i] ^= key_block[i];
+    }
+
+    let mut inner = Sha256::new();
+    inner.update(ipad);
+    inner.update(message.as_bytes());
+    let inner_hash = inner.finalize();
+
+    let mut outer = Sha256::new();
+    outer.update(opad);
+    outer.update(inner_hash);
+    let mac = outer.finalize();
+    to_hex_lower(&mac)
 }
 
 fn resolve_settings_path(app: &AppHandle) -> Option<PathBuf> {
@@ -1066,315 +1163,107 @@ fn is_store_build() -> bool {
     cfg!(feature = "ms-store")
 }
 
-fn is_usb_tethering_ip(ip: &str) -> bool {
-    ip.starts_with("192.168.42.")
+#[tauri::command]
+fn get_host_info(state: tauri::State<AppState>) -> Result<HostInfo, String> {
+    let host_id = state
+        .settings
+        .lock()
+        .map_err(|_| String::from("Settings lock poisoned."))?
+        .host_id
+        .clone();
+    Ok(HostInfo {
+        host_id,
+        host_name: resolve_host_name(),
+    })
 }
 
-fn detect_usb_tethering_ips(all_ips: &[String]) -> Vec<String> {
-    let mut found: Vec<String> = all_ips
+fn ipv4_sort_rank(ip: &str) -> u8 {
+    if ip.starts_with("192.168.") {
+        0
+    } else if ip.starts_with("10.") {
+        1
+    } else if let Some(rest) = ip.strip_prefix("172.") {
+        let second = rest.split('.').next().and_then(|s| s.parse::<u8>().ok());
+        if matches!(second, Some(16..=31)) {
+            2
+        } else {
+            3
+        }
+    } else {
+        3
+    }
+}
+
+fn list_network_interfaces_internal() -> Vec<NetworkInterfaceInfo> {
+    let mut items = Vec::<NetworkInterfaceInfo>::new();
+    if let Ok(interfaces) = local_ip_address::list_afinet_netifas() {
+        for (name, ip) in interfaces {
+            if let IpAddr::V4(v4) = ip {
+                if v4.is_loopback() || v4.is_link_local() {
+                    continue;
+                }
+                let trimmed_name = name.trim().to_string();
+                let ip_text = v4.to_string();
+                if !items
+                    .iter()
+                    .any(|item| item.name == trimmed_name && item.ip == ip_text)
+                {
+                    items.push(NetworkInterfaceInfo {
+                        name: trimmed_name,
+                        ip: ip_text,
+                    });
+                }
+            }
+        }
+    }
+    items.sort_by(|a, b| {
+        ipv4_sort_rank(&a.ip)
+            .cmp(&ipv4_sort_rank(&b.ip))
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            .then_with(|| a.ip.cmp(&b.ip))
+    });
+    items
+}
+
+fn resolve_interface_ipv4_from_list(
+    selected_interface: &str,
+    interfaces: &[NetworkInterfaceInfo],
+) -> Result<Option<(String, Ipv4Addr)>, String> {
+    let trimmed = selected_interface.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
+        return Ok(None);
+    }
+    let found = interfaces
         .iter()
-        .filter(|ip| is_usb_tethering_ip(ip))
-        .cloned()
-        .collect();
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        use std::process::Command;
-
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let script = r#"
-$ErrorActionPreference = 'SilentlyContinue'
-$adapters = Get-NetAdapter | Where-Object { $_.Status -eq 'Up' -and ($_.InterfaceDescription -match 'NDIS|USB|Android|Tethering') }
-foreach ($a in $adapters) {
-  Get-NetIPAddress -InterfaceIndex $a.ifIndex -AddressFamily IPv4 | ForEach-Object { $_.IPAddress }
-}
-"#;
-        if let Ok(output) = Command::new("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-Command", script])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-        {
-            if output.status.success() {
-                for line in String::from_utf8_lossy(&output.stdout).lines() {
-                    let ip = line.trim();
-                    if !ip.is_empty() && !found.iter().any(|existing| existing == ip) {
-                        found.push(ip.to_string());
-                    }
-                }
-            }
-        }
+        .find(|iface| iface.name == trimmed)
+        .or_else(|| {
+            interfaces
+                .iter()
+                .find(|iface| iface.name.eq_ignore_ascii_case(trimmed))
+        });
+    if let Some(iface) = found {
+        let parsed = iface.ip.parse::<Ipv4Addr>().map_err(|error| {
+            format!(
+                "Invalid IPv4 address '{}' on interface '{}': {error}",
+                iface.ip, iface.name
+            )
+        })?;
+        Ok(Some((iface.name.clone(), parsed)))
+    } else {
+        Err(format!(
+            "Selected network interface '{trimmed}' is currently unavailable (no IPv4 address). Refresh interfaces, switch to Automatic, or choose another interface."
+        ))
     }
-    found.sort();
-    found.dedup();
-    found
 }
 
-fn find_adb_executable(settings_dir: Option<&PathBuf>) -> Option<PathBuf> {
-    if let Some(dir) = settings_dir {
-        let local_adb = dir.join("platform-tools").join("adb.exe");
-        if local_adb.is_file() {
-            return Some(local_adb);
-        }
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(parent) = exe.parent() {
-            let bundled = parent.join("platform-tools").join("adb.exe");
-            if bundled.is_file() {
-                return Some(bundled);
-            }
-        }
-    }
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        use std::process::Command;
-
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        if let Ok(output) = Command::new("where")
-            .arg("adb.exe")
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-        {
-            if output.status.success() {
-                if let Some(line) = String::from_utf8_lossy(&output.stdout).lines().next() {
-                    let candidate = PathBuf::from(line.trim());
-                    if candidate.is_file() {
-                        return Some(candidate);
-                    }
-                }
-            }
-        }
-        if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
-            let sdk_adb = PathBuf::from(local_app_data)
-                .join("Android")
-                .join("Sdk")
-                .join("platform-tools")
-                .join("adb.exe");
-            if sdk_adb.is_file() {
-                return Some(sdk_adb);
-            }
-        }
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        if let Ok(output) = std::process::Command::new("which").arg("adb").output() {
-            if output.status.success() {
-                if let Some(line) = String::from_utf8_lossy(&output.stdout).lines().next() {
-                    let candidate = PathBuf::from(line.trim());
-                    if candidate.is_file() {
-                        return Some(candidate);
-                    }
-                }
-            }
-        }
-    }
-    None
-}
-
-fn parse_adb_devices(output: &str) -> Vec<String> {
-    let mut devices = Vec::new();
-    for line in output.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with("List of devices") || trimmed.starts_with('*')
-        {
-            continue;
-        }
-        let mut parts = trimmed.split_whitespace();
-        if let (Some(serial), Some(status)) = (parts.next(), parts.next()) {
-            if status == "device" {
-                devices.push(serial.to_string());
-            }
-        }
-    }
-    devices
-}
-
-fn check_usb_status_sync(port: u16, settings_dir: Option<&PathBuf>) -> UsbStatus {
-    let usb_tethering_ips = detect_usb_tethering_ips(&list_local_ipv4_internal());
-    let Some(adb_path) = find_adb_executable(settings_dir) else {
-        return UsbStatus {
-            adb_available: false,
-            adb_path: None,
-            devices: Vec::new(),
-            tunnel_active: false,
-            port,
-            usb_tethering_ips,
-        };
-    };
-
-    let mut cmd_devices = std::process::Command::new(&adb_path);
-    cmd_devices.arg("devices");
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd_devices.creation_flags(0x0800_0000);
-    }
-    let devices = cmd_devices
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| parse_adb_devices(&String::from_utf8_lossy(&o.stdout)))
-        .unwrap_or_default();
-
-    let needle = format!("tcp:{port} tcp:{port}");
-    let mut tunnel_active = false;
-    if let Some(serial) = devices.first() {
-        let mut cmd_rev = std::process::Command::new(&adb_path);
-        cmd_rev.args(["-s", serial, "reverse", "--list"]);
-        #[cfg(target_os = "windows")]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd_rev.creation_flags(0x0800_0000);
-        }
-        if let Ok(output) = cmd_rev.output() {
-            if output.status.success() {
-                let text = String::from_utf8_lossy(&output.stdout);
-                tunnel_active = text.lines().any(|line| line.contains(&needle));
-            }
-        }
-    }
-
-    UsbStatus {
-        adb_available: true,
-        adb_path: Some(adb_path.to_string_lossy().into_owned()),
-        devices,
-        tunnel_active,
-        port,
-        usb_tethering_ips,
-    }
+fn resolve_interface_ipv4(selected_interface: &str) -> Result<Option<(String, Ipv4Addr)>, String> {
+    let interfaces = list_network_interfaces_internal();
+    resolve_interface_ipv4_from_list(selected_interface, &interfaces)
 }
 
 #[tauri::command]
-async fn check_usb_status(port: u16, state: tauri::State<'_, AppState>) -> Result<UsbStatus, String> {
-    let settings_dir = state
-        .settings_path
-        .lock()
-        .ok()
-        .and_then(|g| g.as_ref().and_then(|p| p.parent().map(PathBuf::from)));
-    tauri::async_runtime::spawn_blocking(move || check_usb_status_sync(port, settings_dir.as_ref()))
-        .await
-        .map_err(|error| format!("USB status check failed: {error}"))
-}
-
-#[tauri::command]
-async fn setup_usb_tunnel(port: u16, state: tauri::State<'_, AppState>) -> Result<UsbStatus, String> {
-    if port == 0 || port == u16::MAX {
-        return Err(String::from("Port must be between 1 and 65534."));
-    }
-    let settings_dir = state
-        .settings_path
-        .lock()
-        .ok()
-        .and_then(|g| g.as_ref().and_then(|p| p.parent().map(PathBuf::from)));
-    tauri::async_runtime::spawn_blocking(move || -> Result<UsbStatus, String> {
-        let Some(adb_path) = find_adb_executable(settings_dir.as_ref()) else {
-            return Err(String::from("Android Platform-Tools (adb) not found."));
-        };
-        let status = check_usb_status_sync(port, settings_dir.as_ref());
-        let Some(serial) = status.devices.first() else {
-            return Err(String::from(
-                "No authorized Android device detected via USB. Enable USB Debugging and authorize this PC.",
-            ));
-        };
-        let spec = format!("tcp:{port}");
-        let mut cmd = std::process::Command::new(&adb_path);
-        cmd.args(["-s", serial, "reverse", &spec, &spec]);
-        #[cfg(target_os = "windows")]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000);
-        }
-        let output = cmd
-            .output()
-            .map_err(|error| format!("Failed to run adb reverse: {error}"))?;
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(format!("adb reverse failed: {stderr}"));
-        }
-        Ok(check_usb_status_sync(port, settings_dir.as_ref()))
-    })
-    .await
-    .map_err(|error| format!("USB tunnel task failed: {error}"))?
-}
-
-#[tauri::command]
-async fn install_platform_tools(
-    port: u16,
-    state: tauri::State<'_, AppState>,
-) -> Result<UsbStatus, String> {
-    let settings_dir = state
-        .settings_path
-        .lock()
-        .ok()
-        .and_then(|g| g.as_ref().and_then(|p| p.parent().map(PathBuf::from)));
-    tauri::async_runtime::spawn_blocking(move || -> Result<UsbStatus, String> {
-        install_platform_tools_sync(settings_dir.as_ref())?;
-        Ok(check_usb_status_sync(port, settings_dir.as_ref()))
-    })
-    .await
-    .map_err(|error| format!("Platform-Tools install task failed: {error}"))?
-}
-
-#[cfg(all(target_os = "windows", not(feature = "ms-store")))]
-fn install_platform_tools_sync(settings_dir: Option<&PathBuf>) -> Result<(), String> {
-    use std::os::windows::process::CommandExt;
-    use std::process::Command;
-
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let base_dir = settings_dir
-        .cloned()
-        .or_else(|| std::env::current_exe().ok().and_then(|p| p.parent().map(PathBuf::from)))
-        .ok_or_else(|| String::from("Could not determine install directory for Platform-Tools."))?;
-    std::fs::create_dir_all(&base_dir)
-        .map_err(|error| format!("Could not create directory: {error}"))?;
-
-    let temp_zip = std::env::temp_dir().join(format!("micowireless-pt-{}.zip", std::process::id()));
-    let escaped_zip = temp_zip.to_string_lossy().replace('\'', "''");
-    let escaped_dest = base_dir.to_string_lossy().replace('\'', "''");
-    let script = format!(
-        r#"
-$ErrorActionPreference = 'Stop'
-$ProgressPreference = 'SilentlyContinue'
-$zipPath = '{escaped_zip}'
-$dest = '{escaped_dest}'
-try {{
-  Invoke-WebRequest -Uri '{PLATFORM_TOOLS_URL}' -OutFile $zipPath -UseBasicParsing -TimeoutSec 120
-  $ptDir = Join-Path $dest 'platform-tools'
-  if (Test-Path $ptDir) {{ Remove-Item -Recurse -Force $ptDir }}
-  Expand-Archive -Path $zipPath -DestinationPath $dest -Force
-  if (-not (Test-Path (Join-Path $ptDir 'adb.exe'))) {{
-    throw 'adb.exe was not found in the downloaded archive.'
-  }}
-}} finally {{
-  if (Test-Path $zipPath) {{ Remove-Item -Force $zipPath -ErrorAction SilentlyContinue }}
-}}
-"#
-    );
-
-    let output = Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map_err(|error| format!("Failed to download Platform-Tools: {error}"))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("Platform-Tools installation failed: {stderr}"));
-    }
-    Ok(())
-}
-
-#[cfg(all(target_os = "windows", feature = "ms-store"))]
-fn install_platform_tools_sync(_settings_dir: Option<&PathBuf>) -> Result<(), String> {
-    Err(String::from(
-        "External downloads are disabled in the Microsoft Store build. Download Platform-Tools from developer.android.com.",
-    ))
-}
-
-#[cfg(not(target_os = "windows"))]
-fn install_platform_tools_sync(_settings_dir: Option<&PathBuf>) -> Result<(), String> {
-    Err(String::from(
-        "Automated Platform-Tools download is only supported on Windows.",
-    ))
+fn list_network_interfaces() -> Vec<NetworkInterfaceInfo> {
+    list_network_interfaces_internal()
 }
 
 #[tauri::command]
@@ -1410,9 +1299,18 @@ fn load_settings(state: tauri::State<AppState>) -> Result<DesktopSettings, Strin
 
 #[tauri::command]
 fn save_settings(
-    settings: DesktopSettings,
+    mut settings: DesktopSettings,
     state: tauri::State<AppState>,
 ) -> Result<DesktopSettings, String> {
+    let existing_host_id = state
+        .settings
+        .lock()
+        .map_err(|_| String::from("Settings lock poisoned."))?
+        .host_id
+        .clone();
+    if settings.host_id.trim().is_empty() && !existing_host_id.trim().is_empty() {
+        settings.host_id = existing_host_id;
+    }
     let normalized = settings.normalized();
     state
         .gain_percent
@@ -1586,7 +1484,6 @@ fn cleanup_runtime(runtime: AudioRuntime, state: &AppState) {
     }
     let _ = runtime.worker.join();
     let _ = runtime.udp_worker.join();
-    let _ = runtime.tcp_worker.join();
     let _ = runtime.discovery_worker.join();
 }
 
@@ -1630,19 +1527,40 @@ fn start_receiver_internal(state: &AppState, config: ReceiverConfig) -> Result<(
         *state_error = None;
     }
 
+    let resolved_interface = match config.selected_interface.as_deref() {
+        Some(name) if !name.trim().is_empty() && !name.trim().eq_ignore_ascii_case("auto") => {
+            resolve_interface_ipv4(name)?
+        }
+        _ => None,
+    };
+    let bind_ip = resolved_interface.as_ref().map(|(_, ip)| *ip);
+    let active_bind_interface = resolved_interface.as_ref().map(|(name, _)| name.clone());
+    let active_bind_ip = bind_ip.map(|ip| ip.to_string());
+    let audio_bind_addr = (bind_ip.unwrap_or(Ipv4Addr::UNSPECIFIED), config.port);
+
     let discovery_port = config
         .port
         .checked_add(DISCOVERY_PORT_OFFSET)
         .ok_or_else(|| String::from("Port cannot reserve discovery channel."))?;
-    let receiver_probe = UdpSocket::bind(("0.0.0.0", config.port))
-        .map_err(|error| format!("Cannot listen on UDP {}: {error}", config.port))?;
-    let discovery_probe = UdpSocket::bind(("0.0.0.0", discovery_port))
+    let receiver_probe = UdpSocket::bind(audio_bind_addr)
+        .map_err(|error| {
+            format!(
+                "Cannot listen on UDP {}:{}: {error}",
+                audio_bind_addr.0, audio_bind_addr.1
+            )
+        })?;
+    let discovery_probe = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, discovery_port))
         .map_err(|error| format!("Cannot open discovery UDP {discovery_port}: {error}"))?;
-    let tcp_probe = TcpListener::bind(("0.0.0.0", config.port))
-        .map_err(|error| format!("Cannot listen on TCP {}: {error}", config.port))?;
+    let reply_probe = if let Some(ip) = bind_ip {
+        Some(UdpSocket::bind((ip, 0)).map_err(|error| {
+            format!("Cannot bind discovery reply socket on {ip}: {error}")
+        })?)
+    } else {
+        None
+    };
     drop(receiver_probe);
     drop(discovery_probe);
-    drop(tcp_probe);
+    drop(reply_probe);
 
     let stop = Arc::new(AtomicBool::new(false));
     let metrics = Arc::new(RuntimeMetrics::default());
@@ -1668,36 +1586,28 @@ fn start_receiver_internal(state: &AppState, config: ReceiverConfig) -> Result<(
 
     let udp_stop = Arc::clone(&stop);
     let udp_metrics = Arc::clone(&metrics);
-    let udp_port = config.port;
-    let udp_tx = packet_tx.clone();
+    let udp_tx = packet_tx;
     let udp_worker = thread::spawn(move || {
-        if let Err(error) = run_udp_receiver(udp_stop, udp_port, udp_tx) {
+        if let Err(error) = run_udp_receiver(udp_stop, audio_bind_addr, udp_tx) {
             set_last_error(&udp_metrics, error);
-        }
-    });
-
-    let tcp_stop = Arc::clone(&stop);
-    let tcp_metrics = Arc::clone(&metrics);
-    let tcp_port = config.port;
-    let tcp_muted = Arc::clone(&state.muted);
-    let tcp_tx = packet_tx;
-    let tcp_worker = thread::spawn(move || {
-        if let Err(error) = run_tcp_receiver(tcp_stop, tcp_port, tcp_tx, tcp_muted, tcp_metrics.clone())
-        {
-            set_last_error(&tcp_metrics, error);
         }
     });
 
     let discovery_stop = Arc::clone(&stop);
     let discovery_metrics = Arc::clone(&metrics);
     let discovery_muted = Arc::clone(&state.muted);
-    let discovery_port_config = config.port;
-    let discovery_secure = config.secure_mode;
+    let discovery_config = DiscoveryConfig {
+        port: config.port,
+        secure_mode: config.secure_mode,
+        pair_code: config.pair_code.clone(),
+        host_id: config.host_id.clone(),
+        host_name: config.host_name.clone(),
+        bind_ip,
+    };
     let discovery_worker = thread::spawn(move || {
         if let Err(error) = run_discovery_responder(
             discovery_stop,
-            discovery_port_config,
-            discovery_secure,
+            discovery_config,
             discovery_muted,
             discovery_metrics.clone(),
         ) {
@@ -1714,9 +1624,10 @@ fn start_receiver_internal(state: &AppState, config: ReceiverConfig) -> Result<(
             stop,
             worker,
             udp_worker,
-            tcp_worker,
             discovery_worker,
             metrics,
+            active_bind_ip,
+            active_bind_interface,
         });
     }
 
@@ -1741,7 +1652,6 @@ fn stop_receiver_internal(state: &AppState) -> Result<(), String> {
         runtime.stop.store(true, Ordering::Relaxed);
         let _ = runtime.worker.join();
         let _ = runtime.udp_worker.join();
-        let _ = runtime.tcp_worker.join();
         let _ = runtime.discovery_worker.join();
     }
 
@@ -1753,15 +1663,33 @@ fn stop_receiver_internal(state: &AppState) -> Result<(), String> {
 fn start_receiver(
     port: u16,
     device_name: Option<String>,
+    selected_interface: Option<String>,
     secure_mode: bool,
     pair_code: Option<String>,
     receiver_tuning: Option<ReceiverTuning>,
     state: tauri::State<AppState>,
 ) -> Result<(), String> {
     let tuning = receiver_tuning.unwrap_or_default();
+    let host_id = state
+        .settings
+        .lock()
+        .map_err(|_| String::from("Settings lock poisoned."))?
+        .host_id
+        .clone();
+    let normalized_interface = selected_interface.and_then(|value| {
+        let trimmed = value.trim();
+        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
+            None
+        } else {
+            Some(trimmed.to_string())
+        }
+    });
     let config = ReceiverConfig {
         port,
         device_name,
+        selected_interface: normalized_interface,
+        host_id,
+        host_name: resolve_host_name(),
         secure_mode,
         pair_code,
         jitter_startup_packets: tuning.jitter_startup_packets,
@@ -1814,7 +1742,6 @@ fn receiver_status(state: tauri::State<AppState>) -> Result<ReceiverStatus, Stri
                     channels: client.channels,
                     encrypted: client.encrypted,
                     codec: String::from(client.codec),
-                    transport: String::from(client.transport),
                     last_seen_ms: elapsed.as_millis() as u64,
                 }
             });
@@ -1845,6 +1772,16 @@ fn receiver_status(state: tauri::State<AppState>) -> Result<ReceiverStatus, Stri
             decrypt_failures: runtime.metrics.decrypt_failures.load(Ordering::Relaxed),
             parse_errors: runtime.metrics.parse_errors.load(Ordering::Relaxed),
             discovery_requests: runtime.metrics.discovery_requests.load(Ordering::Relaxed),
+            active_bind_ip: if alive {
+                runtime.active_bind_ip.clone()
+            } else {
+                None
+            },
+            active_bind_interface: if alive {
+                runtime.active_bind_interface.clone()
+            } else {
+                None
+            },
             connected_phone,
             last_error,
         })
@@ -1868,6 +1805,8 @@ fn receiver_status(state: tauri::State<AppState>) -> Result<ReceiverStatus, Stri
             decrypt_failures: 0,
             parse_errors: 0,
             discovery_requests: 0,
+            active_bind_ip: None,
+            active_bind_interface: None,
             connected_phone: None,
             last_error,
         })
@@ -1929,10 +1868,10 @@ fn classify_firewall_status(
         )
     } else if has_allow_rule && is_public {
         (
-            "warning",
+            "ok",
             "allowed_public",
             format!(
-                "Inbound UDP {audio_port}/{discovery_port} rule found, but your network profile is Public. Switching Wi-Fi to Private in Windows Settings improves LAN discovery reliability."
+                "Windows Firewall allows inbound UDP {audio_port}/{discovery_port} on the Public profile (compatible with USB Tethering, Wi-Fi Hotspot, and public networks)."
             ),
         )
     } else if has_allow_rule {
@@ -2009,7 +1948,7 @@ $allowAudio = $false
 $allowDisc = $false
 $portFilters = Get-NetFirewallPortFilter | Where-Object {{ ($_.Protocol -eq 'UDP' -or $_.Protocol -eq 'Any') -and ((Test-PortMatch $_.LocalPort $port) -or (Test-PortMatch $_.LocalPort $dPort)) }}
 foreach ($pf in $portFilters) {{
-  $rule = Get-NetFirewallRule -AssociatedNetFirewallPortFilter $pf | Where-Object {{ $_.Direction -eq 'Inbound' -and $_.Enabled -eq 'True' -and $_.Action -eq 'Allow' }}
+  $rule = Get-NetFirewallRule -AssociatedNetFirewallPortFilter $pf | Where-Object {{ $_.Direction -eq 'Inbound' -and $_.Enabled -eq 'True' -and $_.Action -eq 'Allow' -and ($_.Profile -eq 'Any' -or "$($_.Profile)" -match $profileName) }}
   if ($rule) {{
     if (Test-PortMatch $pf.LocalPort $port) {{ $allowAudio = $true }}
     if (Test-PortMatch $pf.LocalPort $dPort) {{ $allowDisc = $true }}
@@ -2020,7 +1959,7 @@ $appBlock = $false
 if ($exe) {{
   $appFilters = Get-NetFirewallApplicationFilter | Where-Object {{ $_.Program -and ($_.Program -ieq $exe) }}
   foreach ($af in $appFilters) {{
-    $rule = Get-NetFirewallRule -AssociatedNetFirewallApplicationFilter $af | Where-Object {{ $_.Direction -eq 'Inbound' -and $_.Enabled -eq 'True' }}
+    $rule = Get-NetFirewallRule -AssociatedNetFirewallApplicationFilter $af | Where-Object {{ $_.Direction -eq 'Inbound' -and $_.Enabled -eq 'True' -and ($_.Profile -eq 'Any' -or "$($_.Profile)" -match $profileName) }}
     if ($rule) {{
       if ($rule.Action -eq 'Block') {{ $appBlock = $true }}
       if ($rule.Action -eq 'Allow') {{ $appAllow = $true }}
@@ -2153,35 +2092,17 @@ fn configure_windows_firewall_sync(_port: u16) -> Result<FirewallStatus, String>
     Err(String::from("Automatic firewall configuration is only supported on Windows."))
 }
 
-fn wrap_tcp_frame(frame_type: u8, payload: &[u8]) -> Result<Vec<u8>, String> {
-    let len = u16::try_from(payload.len())
-        .map_err(|_| String::from("TCP frame payload exceeds u16 maximum."))?;
-    let mut out = Vec::with_capacity(3 + payload.len());
-    out.push(frame_type);
-    out.extend_from_slice(&len.to_le_bytes());
-    out.extend_from_slice(payload);
-    Ok(out)
-}
-
-fn read_tcp_frame<R: Read>(reader: &mut R) -> std::io::Result<(u8, Vec<u8>)> {
-    let mut header = [0_u8; 3];
-    reader.read_exact(&mut header)?;
-    let frame_type = header[0];
-    let len = u16::from_le_bytes([header[1], header[2]]) as usize;
-    let mut payload = vec![0_u8; len];
-    if len > 0 {
-        reader.read_exact(&mut payload)?;
-    }
-    Ok((frame_type, payload))
-}
-
 fn run_udp_receiver(
     stop: Arc<AtomicBool>,
-    port: u16,
+    bind_addr: (Ipv4Addr, u16),
     tx: SyncSender<IncomingPacket>,
 ) -> Result<(), String> {
-    let socket = UdpSocket::bind(("0.0.0.0", port))
-        .map_err(|error| format!("Cannot listen on UDP {port}: {error}"))?;
+    let socket = UdpSocket::bind(bind_addr).map_err(|error| {
+        format!(
+            "Cannot listen on UDP {}:{}: {error}",
+            bind_addr.0, bind_addr.1
+        )
+    })?;
     socket
         .set_read_timeout(Some(Duration::from_millis(120)))
         .map_err(|error| format!("Failed to set socket timeout: {error}"))?;
@@ -2194,7 +2115,6 @@ fn run_udp_receiver(
                     raw: packet_buffer[..size].to_vec(),
                     source_ip: source.ip().to_string(),
                     source_port: source.port(),
-                    transport: "udp",
                 });
             }
             Err(error)
@@ -2202,107 +2122,6 @@ fn run_udp_receiver(
                     || error.kind() == std::io::ErrorKind::TimedOut => {}
             Err(error) => {
                 return Err(format!("UDP receive error: {error}"));
-            }
-        }
-    }
-    Ok(())
-}
-
-fn handle_control_ping(
-    text: &str,
-    source_ip: &str,
-    muted: &AtomicBool,
-    metrics: &RuntimeMetrics,
-) -> Option<Vec<u8>> {
-    let request = serde_json::from_str::<serde_json::Value>(text).ok()?;
-    let protocol = request["protocol"].as_str().unwrap_or("");
-    let kind = request["kind"].as_str().unwrap_or("");
-    if protocol != PROTOCOL_NAME || kind != "ping" {
-        return None;
-    }
-    let sent_at_ms = request["sentAtMs"].as_u64().unwrap_or(0);
-    if let Some(rtt) = request["lastRttMs"].as_u64() {
-        metrics
-            .last_rtt_ms
-            .store(rtt.min(9999) as u32, Ordering::Relaxed);
-        metrics.has_rtt.store(true, Ordering::Relaxed);
-    }
-    record_device_name(
-        metrics,
-        source_ip.to_string(),
-        request["deviceName"].as_str(),
-    );
-    let pong = serde_json::json!({
-        "kind": "pong",
-        "protocol": PROTOCOL_NAME,
-        "sentAtMs": sent_at_ms,
-        "running": true,
-        "muted": muted.load(Ordering::Relaxed),
-    });
-    serde_json::to_vec(&pong).ok()
-}
-
-fn run_tcp_receiver(
-    stop: Arc<AtomicBool>,
-    port: u16,
-    tx: SyncSender<IncomingPacket>,
-    muted: Arc<AtomicBool>,
-    metrics: Arc<RuntimeMetrics>,
-) -> Result<(), String> {
-    let listener = TcpListener::bind(("0.0.0.0", port))
-        .map_err(|error| format!("Cannot listen on TCP {port}: {error}"))?;
-    listener
-        .set_nonblocking(true)
-        .map_err(|error| format!("Cannot set TCP listener nonblocking: {error}"))?;
-
-    while !stop.load(Ordering::Relaxed) {
-        match listener.accept() {
-            Ok((mut stream, addr)) => {
-                let _ = stream.set_nodelay(true);
-                let _ = stream.set_read_timeout(Some(Duration::from_millis(150)));
-                let source_ip = addr.ip().to_string();
-                let source_port = addr.port();
-                while !stop.load(Ordering::Relaxed) {
-                    match read_tcp_frame(&mut stream) {
-                        Ok((TCP_FRAME_AUDIO, payload)) => {
-                            let _ = tx.try_send(IncomingPacket {
-                                raw: payload,
-                                source_ip: source_ip.clone(),
-                                source_port,
-                                transport: "tcp",
-                            });
-                        }
-                        Ok((TCP_FRAME_CONTROL, payload)) => {
-                            if let Ok(text) = std::str::from_utf8(&payload) {
-                                if let Some(pong_bytes) =
-                                    handle_control_ping(text, &source_ip, &muted, &metrics)
-                                {
-                                    if let Ok(frame) =
-                                        wrap_tcp_frame(TCP_FRAME_CONTROL, &pong_bytes)
-                                    {
-                                        if stream.write_all(&frame).is_err() {
-                                            break;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        Ok(_) => continue,
-                        Err(error)
-                            if error.kind() == std::io::ErrorKind::WouldBlock
-                                || error.kind() == std::io::ErrorKind::TimedOut =>
-                        {
-                            continue;
-                        }
-                        Err(_) => break,
-                    }
-                }
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                thread::sleep(Duration::from_millis(50));
-            }
-            Err(error) => {
-                return Err(format!("TCP accept error: {error}"));
             }
         }
     }
@@ -2408,7 +2227,6 @@ fn run_audio_consumer(
                                 channels: packet.channels,
                                 encrypted: packet.encrypted,
                                 codec: codec_label,
-                                transport: incoming.transport,
                                 last_packet_at: Instant::now(),
                             });
                         }
@@ -2576,19 +2394,35 @@ fn record_device_name(metrics: &RuntimeMetrics, source_ip: String, raw_name: Opt
 
 fn run_discovery_responder(
     stop: Arc<AtomicBool>,
-    port: u16,
-    secure_mode: bool,
+    config: DiscoveryConfig,
     muted: Arc<AtomicBool>,
     metrics: Arc<RuntimeMetrics>,
 ) -> Result<(), String> {
-    let discovery_port = port
+    let discovery_port = config
+        .port
         .checked_add(DISCOVERY_PORT_OFFSET)
         .ok_or_else(|| String::from("Could not reserve discovery port."))?;
-    let socket = UdpSocket::bind(("0.0.0.0", discovery_port))
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, discovery_port))
         .map_err(|error| format!("Cannot bind discovery UDP {discovery_port}: {error}"))?;
     socket
         .set_read_timeout(Some(Duration::from_millis(120)))
         .map_err(|error| format!("Cannot configure discovery socket timeout: {error}"))?;
+
+    let reply_socket = if let Some(selected_ip) = config.bind_ip {
+        Some(UdpSocket::bind((selected_ip, 0)).map_err(|error| {
+            format!("Cannot bind discovery reply socket on {selected_ip}: {error}")
+        })?)
+    } else {
+        None
+    };
+
+    let send_reply = |payload: &[u8], source: std::net::SocketAddr| {
+        if let Some(ref rs) = reply_socket {
+            let _ = rs.send_to(payload, source);
+        } else {
+            let _ = socket.send_to(payload, source);
+        }
+    };
 
     let mut buffer = [0_u8; 2048];
     while !stop.load(Ordering::Relaxed) {
@@ -2613,6 +2447,16 @@ fn run_discovery_responder(
 
                 match kind {
                     "discover" => {
+                        if let Some(target_id) = request["targetHostId"]
+                            .as_str()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            if !target_id.eq_ignore_ascii_case(&config.host_id) {
+                                continue;
+                            }
+                        }
+
                         metrics.discovery_requests.fetch_add(1, Ordering::Relaxed);
                         record_device_name(
                             &metrics,
@@ -2620,17 +2464,49 @@ fn run_discovery_responder(
                             request["deviceName"].as_str(),
                         );
 
+                        let proof = request["nonce"]
+                            .as_str()
+                            .map(str::trim)
+                            .filter(|n| (8..=64).contains(&n.len()))
+                            .and_then(|nonce| {
+                                config
+                                    .pair_code
+                                    .as_deref()
+                                    .map(str::trim)
+                                    .filter(|code| code.len() >= 6)
+                                    .map(|code| {
+                                        compute_discovery_proof(
+                                            code,
+                                            &config.host_id,
+                                            config.port,
+                                            nonce,
+                                        )
+                                    })
+                            });
+
+                        let preferred_ip = config.bind_ip.map(|ip| ip.to_string());
+                        let ips = match config.bind_ip {
+                            Some(ip) => vec![ip.to_string()],
+                            None => list_network_interfaces_internal()
+                                .into_iter()
+                                .map(|i| i.ip)
+                                .collect(),
+                        };
+
                         let response = DiscoveryResponse {
                             kind: "discover_response",
                             protocol: PROTOCOL_NAME,
-                            name: "micOwireless Desktop",
-                            port,
-                            secure_required: secure_mode,
-                            ips: list_local_ipv4_internal(),
+                            host_id: config.host_id.clone(),
+                            name: config.host_name.clone(),
+                            port: config.port,
+                            secure_required: config.secure_mode,
+                            preferred_ip,
+                            ips,
+                            proof,
                         };
 
                         if let Ok(payload) = serde_json::to_vec(&response) {
-                            let _ = socket.send_to(&payload, source);
+                            send_reply(&payload, source);
                         }
                     }
                     "ping" => {
@@ -2655,7 +2531,7 @@ fn run_discovery_responder(
                             "muted": muted.load(Ordering::Relaxed),
                         });
                         if let Ok(payload) = serde_json::to_vec(&pong) {
-                            let _ = socket.send_to(&payload, source);
+                            send_reply(&payload, source);
                         }
                     }
                     _ => {}
@@ -3268,14 +3144,13 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             is_portable_mode,
             is_store_build,
+            get_host_info,
             list_local_ipv4,
+            list_network_interfaces,
             list_output_devices,
             check_virtual_audio,
             install_vb_cable,
             open_windows_sound_settings,
-            check_usb_status,
-            setup_usb_tunnel,
-            install_platform_tools,
             load_settings,
             save_settings,
             get_autostart,
@@ -3469,19 +3344,45 @@ mod tests {
         assert_eq!(metrics.packets_dropped.load(Ordering::Relaxed), 1);
     }
 
+    fn reserve_discovery_base_port() -> u16 {
+        for _ in 0..32 {
+            let Ok(audio_probe) = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)) else {
+                continue;
+            };
+            let base_port = match audio_probe.local_addr() {
+                Ok(addr) => addr.port(),
+                Err(_) => continue,
+            };
+            if base_port == 0 || base_port >= u16::MAX - 1 {
+                continue;
+            }
+            if UdpSocket::bind((Ipv4Addr::UNSPECIFIED, base_port + DISCOVERY_PORT_OFFSET)).is_ok() {
+                return base_port;
+            }
+        }
+        panic!("could not reserve contiguous UDP discovery test ports");
+    }
+
     #[test]
     fn discovery_responder_replies() {
-        let port_probe = UdpSocket::bind(("127.0.0.1", 0)).expect("bind probe");
-        let base_port = port_probe.local_addr().expect("probe addr").port();
-        drop(port_probe);
+        let base_port = reserve_discovery_base_port();
 
         let stop = Arc::new(AtomicBool::new(false));
         let stop_clone = Arc::clone(&stop);
         let muted = Arc::new(AtomicBool::new(false));
         let metrics = Arc::new(RuntimeMetrics::default());
         let metrics_clone = Arc::clone(&metrics);
+        let host_id = String::from("0123456789abcdef0123456789abcdef");
+        let cfg = DiscoveryConfig {
+            port: base_port,
+            secure_mode: true,
+            pair_code: Some(String::from("ABCDEF12")),
+            host_id: host_id.clone(),
+            host_name: String::from("Studio-PC"),
+            bind_ip: Some(Ipv4Addr::LOCALHOST),
+        };
         let worker = thread::spawn(move || {
-            run_discovery_responder(stop_clone, base_port, true, muted, metrics_clone)
+            run_discovery_responder(stop_clone, cfg, muted, metrics_clone)
         });
         thread::sleep(Duration::from_millis(150));
 
@@ -3490,9 +3391,26 @@ mod tests {
             .set_read_timeout(Some(Duration::from_secs(2)))
             .expect("timeout");
 
+        // Probe targeting a different hostId must be ignored.
+        let wrong_target = serde_json::json!({
+            "kind": "discover",
+            "protocol": PROTOCOL_NAME,
+            "targetHostId": "ffffffffffffffffffffffffffffffff",
+            "deviceName": "Other Phone"
+        });
+        socket
+            .send_to(
+                &serde_json::to_vec(&wrong_target).expect("serialize wrong"),
+                ("127.0.0.1", base_port + DISCOVERY_PORT_OFFSET),
+            )
+            .expect("send wrong target");
+
+        let nonce = "deadbeefcafebabe";
         let request = serde_json::json!({
             "kind": "discover",
             "protocol": PROTOCOL_NAME,
+            "targetHostId": host_id,
+            "nonce": nonce,
             "deviceName": "Pixel 9"
         });
         let payload = serde_json::to_vec(&request).expect("serialize request");
@@ -3514,8 +3432,15 @@ mod tests {
 
         let response = response_found.expect("discovery response packet");
         assert_eq!(response["protocol"], PROTOCOL_NAME);
+        assert_eq!(response["hostId"], host_id);
+        assert_eq!(response["name"], "Studio-PC");
         assert_eq!(response["port"], base_port);
         assert_eq!(response["secureRequired"], true);
+        assert_eq!(response["preferredIp"], "127.0.0.1");
+        assert_eq!(
+            response["proof"],
+            compute_discovery_proof("ABCDEF12", &host_id, base_port, nonce)
+        );
         assert_eq!(metrics.discovery_requests.load(Ordering::Relaxed), 1);
         assert_eq!(
             metrics
@@ -3543,7 +3468,8 @@ mod tests {
         assert!(missing.fix_command.contains("49001"));
 
         let public_allowed = classify_firewall_status("Public", true, true, false, 49000, 49001);
-        assert_eq!(public_allowed.status, "warning");
+        assert_eq!(public_allowed.status, "ok");
+        assert_eq!(public_allowed.reason_code, "allowed_public");
 
         let private_allowed = classify_firewall_status("Private", true, true, false, 49000, 49001);
         assert_eq!(private_allowed.status, "ok");
@@ -3622,12 +3548,16 @@ mod tests {
         assert_eq!(default_norm.gain_percent, 100);
         assert!(default_norm.close_to_tray);
         assert!(default_norm.pair_code.len() >= 6);
+        assert_eq!(default_norm.host_id.len(), 32);
+        assert!(default_norm.selected_interface.is_empty());
         assert_eq!(default_norm.language, "auto");
         assert_eq!(default_norm.theme, "auto");
 
         let custom = DesktopSettings {
             port: 49500,
             selected_device: String::from("CABLE Input (VB-Audio Virtual Cable)"),
+            selected_interface: String::from("Wi-Fi"),
+            host_id: String::from("0123456789abcdef0123456789abcdef"),
             secure_mode: true,
             pair_code: String::from("TEST1234"),
             jitter_startup_packets: 6,
@@ -3654,9 +3584,7 @@ mod tests {
 
     #[test]
     fn discovery_responder_handles_ping_pong_and_rtt() {
-        let port_probe = UdpSocket::bind(("127.0.0.1", 0)).expect("bind probe");
-        let base_port = port_probe.local_addr().expect("probe addr").port();
-        drop(port_probe);
+        let base_port = reserve_discovery_base_port();
 
         let stop = Arc::new(AtomicBool::new(false));
         let stop_clone = Arc::clone(&stop);
@@ -3664,8 +3592,16 @@ mod tests {
         let muted_clone = Arc::clone(&muted);
         let metrics = Arc::new(RuntimeMetrics::default());
         let metrics_clone = Arc::clone(&metrics);
+        let cfg = DiscoveryConfig {
+            port: base_port,
+            secure_mode: true,
+            pair_code: Some(String::from("ABCDEF12")),
+            host_id: String::from("0123456789abcdef0123456789abcdef"),
+            host_name: String::from("Studio-PC"),
+            bind_ip: None,
+        };
         let worker = thread::spawn(move || {
-            run_discovery_responder(stop_clone, base_port, true, muted_clone, metrics_clone)
+            run_discovery_responder(stop_clone, cfg, muted_clone, metrics_clone)
         });
         thread::sleep(Duration::from_millis(150));
 
@@ -3785,20 +3721,59 @@ mod tests {
     }
 
     #[test]
-    fn tcp_frame_encoding_and_decoding() {
-        let audio_payload = vec![1_u8, 2, 3, 4, 5];
-        let framed = wrap_tcp_frame(TCP_FRAME_AUDIO, &audio_payload).expect("wrap");
-        assert_eq!(framed[0], TCP_FRAME_AUDIO);
-        assert_eq!(u16::from_le_bytes([framed[1], framed[2]]), 5);
-
-        let mut cursor = std::io::Cursor::new(framed);
-        let (frame_type, body) = read_tcp_frame(&mut cursor).expect("read");
-        assert_eq!(frame_type, TCP_FRAME_AUDIO);
-        assert_eq!(body, audio_payload);
+    fn discovery_proof_hmac_matches_known_vector() {
+        let proof = compute_discovery_proof(
+            "ABCDEF12",
+            "0123456789abcdef0123456789abcdef",
+            49000,
+            "deadbeefcafebabe",
+        );
+        assert_eq!(
+            proof,
+            "4ccbf2fde2a7dba33a94813fcd672e3908f7360ae40605ff3af9f0c2f4d69426"
+        );
+        let wrong = compute_discovery_proof(
+            "WRONG123",
+            "0123456789abcdef0123456789abcdef",
+            49000,
+            "deadbeefcafebabe",
+        );
+        assert_ne!(proof, wrong);
     }
 
     #[test]
-    fn firewall_status_includes_reason_code_and_adb_parser() {
+    fn resolve_interface_ipv4_handles_auto_and_missing() {
+        let interfaces = vec![
+            NetworkInterfaceInfo {
+                name: String::from("Wi-Fi"),
+                ip: String::from("192.168.1.50"),
+            },
+            NetworkInterfaceInfo {
+                name: String::from("Ethernet"),
+                ip: String::from("10.0.0.15"),
+            },
+        ];
+        assert!(resolve_interface_ipv4_from_list("", &interfaces)
+            .expect("empty auto")
+            .is_none());
+        assert!(resolve_interface_ipv4_from_list("auto", &interfaces)
+            .expect("auto")
+            .is_none());
+        assert_eq!(
+            resolve_interface_ipv4_from_list("wi-fi", &interfaces).expect("wifi"),
+            Some((String::from("Wi-Fi"), Ipv4Addr::new(192, 168, 1, 50)))
+        );
+        assert!(resolve_interface_ipv4_from_list("CorporateVPN", &interfaces).is_err());
+
+        // Sanity check live OS interface names are non-empty friendly names (not raw GUIDs).
+        for iface in list_network_interfaces_internal() {
+            assert!(!iface.name.is_empty());
+            assert!(!iface.ip.is_empty());
+        }
+    }
+
+    #[test]
+    fn firewall_status_includes_reason_codes() {
         assert_eq!(
             classify_firewall_status("Private", true, true, true, 49000, 49001).reason_code,
             "blocked_rule"
@@ -3819,10 +3794,5 @@ mod tests {
             classify_firewall_status("Public", false, false, false, 49000, 49001).reason_code,
             "firewall_disabled"
         );
-
-        let adb_out = "List of devices attached\nR58T12345AB\tdevice\nemulator-5554\toffline\n";
-        assert_eq!(parse_adb_devices(adb_out), vec![String::from("R58T12345AB")]);
-        assert!(is_usb_tethering_ip("192.168.42.129"));
-        assert!(!is_usb_tethering_ip("192.168.1.100"));
     }
 }

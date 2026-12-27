@@ -16,19 +16,34 @@ class DesktopDiscoveryTest {
 
         val named = String(DesktopDiscovery.buildRequestPayload("""Pixel "9""""), Charsets.UTF_8)
         assertEquals("""{"kind":"discover","protocol":"mow2","deviceName":"Pixel \"9\""}""", named)
+
+        val targeted = String(
+            DesktopDiscovery.buildRequestPayload(
+                deviceName = "Pixel 9",
+                targetHostId = "0123456789ABCDEF",
+                nonce = "deadbeefcafebabe",
+            ),
+            Charsets.UTF_8,
+        )
+        assertEquals(
+            """{"kind":"discover","protocol":"mow2","deviceName":"Pixel 9","targetHostId":"0123456789abcdef","nonce":"deadbeefcafebabe"}""",
+            targeted,
+        )
     }
 
     @Test
     fun parseResponse_acceptsValidEncryptedAndUnencryptedReplies() {
         val encrypted = DesktopDiscovery.parseResponse(
-            """{"kind":"discover_response","protocol":"mow2","name":"micOwireless Desktop","port":49000,"secureRequired":true,"ips":["192.168.1.50"]}""",
+            """{"kind":"discover_response","protocol":"mow2","hostId":"0123456789ABCDEF","name":"micOwireless Desktop","port":49000,"secureRequired":true,"preferredIp":"192.168.42.50","ips":["192.168.42.50"],"proof":"AABBCC"}""",
             "192.168.1.50",
         )
         assertNotNull(encrypted)
-        assertEquals("micOwireless Desktop", encrypted!!.name)
-        assertEquals("192.168.1.50", encrypted.ip)
+        assertEquals("0123456789abcdef", encrypted!!.hostId)
+        assertEquals("micOwireless Desktop", encrypted.name)
+        assertEquals("192.168.42.50", encrypted.ip)
         assertEquals(49000, encrypted.port)
         assertTrue(encrypted.secureRequired)
+        assertEquals("aabbcc", encrypted.proof)
 
         val unencrypted = DesktopDiscovery.parseResponse(
             """{"kind":"discover_response","protocol":"mow2","name":"Studio \"PC\"","port":50000,"secureRequired":false}""",
@@ -36,8 +51,27 @@ class DesktopDiscoveryTest {
         )
         assertNotNull(unencrypted)
         assertEquals("""Studio "PC"""", unencrypted!!.name)
+        assertEquals("10.0.0.5", unencrypted.ip)
         assertEquals(50000, unencrypted.port)
         assertFalse(unencrypted.secureRequired)
+    }
+
+    @Test
+    fun computeDirectedBroadcast_andCollectProbeTargets() {
+        val bcast = DesktopDiscovery.computeDirectedBroadcast(
+            byteArrayOf(192.toByte(), 168.toByte(), 42, 129.toByte()),
+            24,
+        )
+        assertNotNull(bcast)
+        assertEquals(192, bcast!![0].toInt() and 0xFF)
+        assertEquals(168, bcast[1].toInt() and 0xFF)
+        assertEquals(42, bcast[2].toInt() and 0xFF)
+        assertEquals(255, bcast[3].toInt() and 0xFF)
+
+        val targets = DesktopDiscovery.collectProbeTargets("192.168.1.100")
+        assertTrue(targets.isNotEmpty())
+        assertEquals("192.168.1.100", targets.first().hostAddress)
+        assertTrue(targets.any { it.hostAddress == "255.255.255.255" })
     }
 
     @Test

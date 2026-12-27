@@ -20,7 +20,6 @@ type ConnectedPhone = {
   channels: number;
   encrypted: boolean;
   codec: string;
-  transport: string;
   lastSeenMs: number;
 };
 
@@ -38,8 +37,20 @@ type ReceiverStatus = {
   decryptFailures: number;
   parseErrors: number;
   discoveryRequests: number;
+  activeBindIp: string | null;
+  activeBindInterface: string | null;
   connectedPhone: ConnectedPhone | null;
   lastError: string | null;
+};
+
+type NetworkInterfaceInfo = {
+  name: string;
+  ip: string;
+};
+
+type HostInfo = {
+  hostId: string;
+  hostName: string;
 };
 
 type FirewallStatus = {
@@ -53,15 +64,6 @@ type FirewallStatus = {
   discoveryPort: number;
   summary: string;
   fixCommand: string;
-};
-
-type UsbStatus = {
-  adbAvailable: boolean;
-  adbPath: string | null;
-  devices: string[];
-  tunnelActive: boolean;
-  port: number;
-  usbTetheringIps: string[];
 };
 
 type VirtualAudioStatus = {
@@ -83,6 +85,8 @@ type VbCableInstallResult = {
 type DesktopSettings = {
   port: number;
   selectedDevice: string;
+  selectedInterface: string;
+  hostId: string;
   secureMode: boolean;
   pairCode: string;
   jitterStartupPackets: number;
@@ -112,6 +116,8 @@ const defaultStatus: ReceiverStatus = {
   decryptFailures: 0,
   parseErrors: 0,
   discoveryRequests: 0,
+  activeBindIp: null,
+  activeBindInterface: null,
   connectedPhone: null,
   lastError: null,
 };
@@ -144,7 +150,10 @@ function App() {
   const [port, setPort] = useState("49000");
   const [outputDevices, setOutputDevices] = useState<string[]>([]);
   const [selectedDevice, setSelectedDevice] = useState("");
-  const [localIps, setLocalIps] = useState<string[]>([]);
+  const [networkInterfaces, setNetworkInterfaces] = useState<NetworkInterfaceInfo[]>([]);
+  const [selectedInterface, setSelectedInterface] = useState("");
+  const [hostInfo, setHostInfo] = useState<HostInfo>({ hostId: "", hostName: "" });
+  const [refreshingInterfaces, setRefreshingInterfaces] = useState(false);
   const [qrIp, setQrIp] = useState("");
   const [showQr, setShowQr] = useState(false);
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
@@ -171,10 +180,6 @@ function App() {
   const [appVersion, setAppVersion] = useState("");
   const [isPortable, setIsPortable] = useState(false);
   const [isStoreBuild, setIsStoreBuild] = useState(false);
-  const [usbStatus, setUsbStatus] = useState<UsbStatus | null>(null);
-  const [checkingUsb, setCheckingUsb] = useState(false);
-  const [connectingUsb, setConnectingUsb] = useState(false);
-  const [installingAdb, setInstallingAdb] = useState(false);
   const [availableUpdate, setAvailableUpdate] = useState<Update | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [installingUpdate, setInstallingUpdate] = useState(false);
@@ -187,10 +192,28 @@ function App() {
 
   const t = useMemo(() => getTranslations(language), [language]);
 
-  const lanIps = useMemo(
-    () => localIps.filter((ip) => ip !== "127.0.0.1" && !ip.startsWith("169.254.")),
-    [localIps],
-  );
+  const lanIps = useMemo(() => {
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const iface of networkInterfaces) {
+      if (!seen.has(iface.ip)) {
+        seen.add(iface.ip);
+        list.push(iface.ip);
+      }
+    }
+    return list;
+  }, [networkInterfaces]);
+
+  const selectedInterfaceInfo = useMemo(() => {
+    if (!selectedInterface) return null;
+    return (
+      networkInterfaces.find((iface) => iface.name === selectedInterface) ??
+      networkInterfaces.find(
+        (iface) => iface.name.toLowerCase() === selectedInterface.toLowerCase(),
+      ) ??
+      null
+    );
+  }, [networkInterfaces, selectedInterface]);
 
   // Sync theme attribute with preference + OS prefers-color-scheme
   useEffect(() => {
@@ -228,8 +251,14 @@ function App() {
     [parsedMaxBufferMs],
   );
 
-  // Pick a sensible LAN IP for QR generation
+  // Pick a sensible LAN IP for QR generation (locked to chosen interface when pinned)
   useEffect(() => {
+    if (selectedInterfaceInfo) {
+      if (qrIp !== selectedInterfaceInfo.ip) {
+        setQrIp(selectedInterfaceInfo.ip);
+      }
+      return;
+    }
     if (lanIps.length === 0) {
       setQrIp("");
       return;
@@ -241,7 +270,7 @@ function App() {
         lanIps[0];
       setQrIp(preferred);
     }
-  }, [lanIps, qrIp]);
+  }, [lanIps, qrIp, selectedInterfaceInfo]);
 
   // Render QR code data URL whenever QR modal is open or payload changes
   useEffect(() => {
@@ -256,6 +285,12 @@ function App() {
       code: pairCode.trim(),
       secure: secureMode ? "1" : "0",
     });
+    if (hostInfo.hostId) {
+      params.set("id", hostInfo.hostId);
+    }
+    if (hostInfo.hostName) {
+      params.set("name", hostInfo.hostName);
+    }
     const uri = `micowireless://pair?${params.toString()}`;
     void QRCode.toDataURL(uri, {
       width: 240,
@@ -275,7 +310,7 @@ function App() {
     return () => {
       cancelled = true;
     };
-  }, [showQr, qrIp, parsedPort, pairCode, secureMode]);
+  }, [showQr, qrIp, parsedPort, pairCode, secureMode, hostInfo]);
 
   const selectedDeviceLabel = useMemo(() => {
     if (!selectedDevice) {
@@ -393,10 +428,29 @@ function App() {
     [t.noticeDevicesRefreshed],
   );
 
+  const refreshInterfaces = useCallback(
+    async (showNotice = false) => {
+      setRefreshingInterfaces(true);
+      try {
+        const ifaces = await invoke<NetworkInterfaceInfo[]>("list_network_interfaces");
+        setNetworkInterfaces(ifaces);
+        if (showNotice) {
+          setNotice(t.noticeInterfacesRefreshed);
+        }
+      } catch (err) {
+        setError(String(err));
+      } finally {
+        setRefreshingInterfaces(false);
+      }
+    },
+    [t.noticeInterfacesRefreshed],
+  );
+
   const startReceiverWithConfig = useCallback(
     async (cfg: {
       port: number;
       deviceName: string;
+      selectedInterface: string;
       secureMode: boolean;
       pairCode: string;
       jitterStartupPackets: number;
@@ -442,6 +496,7 @@ function App() {
         await invoke("start_receiver", {
           port: cfg.port,
           deviceName: cfg.deviceName || null,
+          selectedInterface: cfg.selectedInterface || null,
           secureMode: cfg.secureMode,
           pairCode: cfg.secureMode ? cfg.pairCode.trim() : null,
           receiverTuning: {
@@ -472,24 +527,29 @@ function App() {
     const bootstrap = async () => {
       let loadedStoreBuild = false;
       try {
-        const [loaded, devices, ips, vAudio, autostart, version, portable, storeBuild, currentStatus, usb] =
+        const [loaded, devices, ifaces, host, vAudio, autostart, version, portable, storeBuild, currentStatus] =
           await Promise.all([
             invoke<DesktopSettings>("load_settings"),
             invoke<string[]>("list_output_devices"),
-            invoke<string[]>("list_local_ipv4"),
+            invoke<NetworkInterfaceInfo[]>("list_network_interfaces"),
+            invoke<HostInfo>("get_host_info").catch(() => ({ hostId: "", hostName: "" })),
             invoke<VirtualAudioStatus>("check_virtual_audio"),
             invoke<boolean>("get_autostart").catch(() => false),
             getVersion().catch(() => ""),
             invoke<boolean>("is_portable_mode").catch(() => false),
             invoke<boolean>("is_store_build").catch(() => false),
             invoke<ReceiverStatus>("receiver_status").catch(() => defaultStatus),
-            invoke<UsbStatus>("check_usb_status", { port: 49000 }).catch(() => null),
           ]);
         loadedStoreBuild = storeBuild;
 
         setLanguage(loaded.language ?? "auto");
         setTheme(loaded.theme ?? "auto");
         setPort(String(loaded.port));
+        setSelectedInterface(loaded.selectedInterface ?? "");
+        setHostInfo({
+          hostId: host.hostId || loaded.hostId || "",
+          hostName: host.hostName || "",
+        });
         setSecureMode(loaded.secureMode);
         setPairCode(loaded.pairCode || generatePairCode());
         setJitterStartupPackets(String(loaded.jitterStartupPackets));
@@ -501,15 +561,12 @@ function App() {
         setStartMinimized(loaded.startMinimized);
         setAutostartEnabled(autostart);
         setOutputDevices(devices);
-        setLocalIps(ips);
+        setNetworkInterfaces(ifaces);
         setVirtualAudio(vAudio);
         setAppVersion(version);
         setIsPortable(portable);
         setIsStoreBuild(storeBuild);
         setStatus(currentStatus);
-        if (usb) {
-          setUsbStatus(usb);
-        }
 
         const initialDevice =
           loaded.selectedDevice && devices.includes(loaded.selectedDevice)
@@ -527,6 +584,7 @@ function App() {
             await invoke("start_receiver", {
               port: loaded.port,
               deviceName: initialDevice || null,
+              selectedInterface: loaded.selectedInterface || null,
               secureMode: loaded.secureMode,
               pairCode: loaded.secureMode ? loaded.pairCode.trim() : null,
               receiverTuning: {
@@ -603,6 +661,8 @@ function App() {
       const payload: DesktopSettings = {
         port: safePort,
         selectedDevice,
+        selectedInterface,
+        hostId: hostInfo.hostId,
         secureMode,
         pairCode: pairCode.trim(),
         jitterStartupPackets: Math.min(safeStartup, safePending),
@@ -624,6 +684,8 @@ function App() {
     hydrated,
     parsedPort,
     selectedDevice,
+    selectedInterface,
+    hostInfo.hostId,
     secureMode,
     pairCode,
     parsedJitterStartupPackets,
@@ -719,57 +781,6 @@ function App() {
     }
   };
 
-  const refreshUsbStatus = async (targetPort = parsedPort) => {
-    if (!Number.isInteger(targetPort) || targetPort < 1 || targetPort > 65534) {
-      return;
-    }
-    setCheckingUsb(true);
-    try {
-      const result = await invoke<UsbStatus>("check_usb_status", { port: targetPort });
-      setUsbStatus(result);
-    } catch (err) {
-      setError(String(err));
-    } finally {
-      setCheckingUsb(false);
-    }
-  };
-
-  const handleSetupUsbTunnel = async () => {
-    if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65534) {
-      setError(t.errInvalidPort);
-      return;
-    }
-    setError(null);
-    setConnectingUsb(true);
-    try {
-      const result = await invoke<UsbStatus>("setup_usb_tunnel", { port: parsedPort });
-      setUsbStatus(result);
-      setNotice(t.usbTunnelActiveNotice(parsedPort));
-    } catch (err) {
-      setError(String(err));
-    } finally {
-      setConnectingUsb(false);
-    }
-  };
-
-  const handleInstallPlatformTools = async () => {
-    if (isStoreBuild) {
-      await openUrl("https://developer.android.com/tools/releases/platform-tools");
-      return;
-    }
-    setError(null);
-    setInstallingAdb(true);
-    try {
-      const result = await invoke<UsbStatus>("install_platform_tools", { port: parsedPort });
-      setUsbStatus(result);
-      setNotice(t.usbAdbInstalledNotice);
-    } catch (err) {
-      setError(String(err));
-    } finally {
-      setInstallingAdb(false);
-    }
-  };
-
   const handleCopyPairCode = async () => {
     try {
       await navigator.clipboard.writeText(pairCode.trim());
@@ -784,6 +795,7 @@ function App() {
     await startReceiverWithConfig({
       port: parsedPort,
       deviceName: selectedDevice,
+      selectedInterface,
       secureMode,
       pairCode,
       jitterStartupPackets: parsedJitterStartupPackets,
@@ -1103,6 +1115,14 @@ function App() {
                     {t.latencyChip}: {status.latencyMs} ms
                   </span>
                 ) : null}
+                {status.running && status.activeBindIp ? (
+                  <span className="chip">
+                    {t.boundInterfaceChip}:{" "}
+                    {status.activeBindInterface
+                      ? `${status.activeBindInterface} [${status.activeBindIp}]`
+                      : status.activeBindIp}
+                  </span>
+                ) : null}
               </div>
             </div>
 
@@ -1120,9 +1140,6 @@ function App() {
                 </span>
                 <span className="chip">
                   {status.connectedPhone.codec === "opus" ? t.codecOpus : t.codecPcm16}
-                </span>
-                <span className="chip">
-                  {status.connectedPhone.transport === "tcp" ? t.transportUsb : t.transportWifi}
                 </span>
                 <span className="chip">
                   {status.connectedPhone.encrypted ? t.encrypted : t.unencrypted}
@@ -1171,6 +1188,38 @@ function App() {
                 <strong>{t.speakerWarnTitle}:</strong> {t.speakerWarnBody}
               </div>
             ) : null}
+
+            <label htmlFor="interface-select" style={{ marginTop: 14 }}>
+              {t.networkInterfaceLabel}
+            </label>
+            <div className="pair-row">
+              <select
+                id="interface-select"
+                value={selectedInterface}
+                onChange={(event) => setSelectedInterface(event.currentTarget.value)}
+                disabled={status.running}
+              >
+                <option value="">{t.networkInterfaceAuto}</option>
+                {networkInterfaces.map((iface) => (
+                  <option key={`${iface.name}-${iface.ip}`} value={iface.name}>
+                    {iface.name} [{iface.ip}]
+                  </option>
+                ))}
+                {selectedInterface && !selectedInterfaceInfo ? (
+                  <option value={selectedInterface}>
+                    {t.networkInterfaceOffline(selectedInterface)}
+                  </option>
+                ) : null}
+              </select>
+              <button
+                type="button"
+                onClick={() => void refreshInterfaces(true)}
+                disabled={refreshingInterfaces || status.running}
+              >
+                {t.refreshInterfaces}
+              </button>
+            </div>
+            <small>{t.networkInterfaceHint}</small>
 
             <div className="button-row-3" style={{ marginTop: 12 }}>
               <button
@@ -1270,7 +1319,7 @@ function App() {
 
             {showQr ? (
               <div className="qr-panel">
-                {lanIps.length > 1 ? (
+                {!selectedInterfaceInfo && lanIps.length > 1 ? (
                   <div style={{ width: "100%", maxWidth: 260 }}>
                     <label htmlFor="qr-ip-select">{t.qrIpLabel}</label>
                     <select
@@ -1293,75 +1342,6 @@ function App() {
                 )}
               </div>
             ) : null}
-          </section>
-
-          <section className="glass-card">
-            <div className="section-header-row">
-              <div>
-                <h2>{t.usbTitle}</h2>
-                <small style={{ marginTop: 4 }}>{t.usbSubtitle}</small>
-              </div>
-              <span
-                className={`chip ${
-                  usbStatus?.tunnelActive
-                    ? "chip-live"
-                    : usbStatus?.devices.length
-                      ? "chip-warn"
-                      : ""
-                }`}
-              >
-                {usbStatus?.tunnelActive
-                  ? t.usbReady
-                  : usbStatus?.devices.length
-                    ? t.usbConnected
-                    : usbStatus?.adbAvailable
-                      ? t.usbNotConnected
-                      : t.usbNoAdb}
-              </span>
-            </div>
-
-            {usbStatus?.devices.length ? (
-              <small>{t.usbDevicesDetected(usbStatus.devices.join(", "))}</small>
-            ) : null}
-            {usbStatus?.usbTetheringIps.length ? (
-              <div className="inline-warning" style={{ marginTop: 8 }}>
-                {t.usbTetheringFound(usbStatus.usbTetheringIps.join(", "))}
-              </div>
-            ) : null}
-
-            <div className="button-row" style={{ marginTop: 12 }}>
-              {usbStatus?.adbAvailable ? (
-                <button
-                  type="button"
-                  className="primary"
-                  onClick={() => void handleSetupUsbTunnel()}
-                  disabled={connectingUsb || usbStatus.devices.length === 0}
-                >
-                  {connectingUsb ? t.usbConnecting : t.usbConnectBtn}
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className="primary"
-                  onClick={() => void handleInstallPlatformTools()}
-                  disabled={installingAdb}
-                >
-                  {isStoreBuild
-                    ? t.usbOpenAdbLink
-                    : installingAdb
-                      ? t.usbDownloadingAdb
-                      : t.usbDownloadAdb}
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => void refreshUsbStatus(parsedPort)}
-                disabled={checkingUsb}
-              >
-                {t.usbRefreshBtn}
-              </button>
-            </div>
-            <small>{t.usbHint}</small>
           </section>
         </>
       ) : null}
@@ -1646,13 +1626,27 @@ function App() {
           </section>
 
           <section className="glass-card">
-            <h2>{t.desktopIpsTitle}</h2>
-            <div className="chip-row">
-              {localIps.map((ip) => (
-                <span key={ip} className="chip">
-                  {ip}
-                </span>
-              ))}
+            <div className="section-header-row">
+              <h2>{t.desktopIpsTitle}</h2>
+              <button
+                type="button"
+                className="compact-btn"
+                onClick={() => void refreshInterfaces(true)}
+                disabled={refreshingInterfaces}
+              >
+                {t.refreshInterfaces}
+              </button>
+            </div>
+            <div className="chip-row" style={{ marginTop: 8 }}>
+              {networkInterfaces.length > 0 ? (
+                networkInterfaces.map((iface) => (
+                  <span key={`${iface.name}-${iface.ip}`} className="chip">
+                    {iface.name} [{iface.ip}]
+                  </span>
+                ))
+              ) : (
+                <small>{t.qrNoLanIp}</small>
+              )}
             </div>
           </section>
 

@@ -17,6 +17,15 @@ class PairingQrTest {
         assertEquals(49000, secure.port)
         assertEquals("ABCD2345", secure.pairCode)
         assertTrue(secure.secureMode)
+        assertEquals("", secure.hostId)
+        assertEquals("", secure.hostName)
+
+        val withIdentity = PairingQr.parse(
+            "micowireless://pair?ip=192.168.42.10&port=49000&code=ABCD2345&secure=1&id=0123456789ABCDEF0123456789ABCDEF&name=Studio+PC",
+        )
+        assertNotNull(withIdentity)
+        assertEquals("0123456789abcdef0123456789abcdef", withIdentity!!.hostId)
+        assertEquals("Studio PC", withIdentity.hostName)
 
         val insecure = PairingQr.parse("micowireless://pair?ip=10.0.0.8&port=49500&code=&secure=0")
         assertNotNull(insecure)

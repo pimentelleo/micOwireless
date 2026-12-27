@@ -20,6 +20,9 @@ import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.AutomaticGainControl
 import android.media.audiofx.NoiseSuppressor
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkRequest
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
@@ -34,20 +37,19 @@ import androidx.core.content.ContextCompat
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
-import java.net.InetSocketAddress
-import java.net.Socket
 import java.security.SecureRandom
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import javax.crypto.Cipher
 import javax.crypto.spec.SecretKeySpec
 
 /**
  * ForegroundService (microphone) owning audio capture, optional native Opus encoding,
- * ChaCha20-Poly1305 framing, Wi-Fi UDP / USB TCP transport, AudioFocus call pause-resume,
- * and bidirectional heartbeat latency monitoring.
+ * ChaCha20-Poly1305 framing, multi-interface auto-rediscovery for paired desktops,
+ * AudioFocus call pause-resume, and bidirectional heartbeat latency monitoring.
  */
 class StreamForegroundService : Service() {
 
@@ -68,11 +70,10 @@ class StreamForegroundService : Service() {
         val inputDeviceId: Int = AudioInputManager.AUTO_DEVICE_ID,
         val codec: String = AppPrefs.CODEC_OPUS,
         val opusBitrateKbps: Int = AppPrefs.DEFAULT_OPUS_BITRATE_KBPS,
-        val transportMode: String = AppPrefs.TRANSPORT_WIFI,
+        val pairedHostId: String = "",
+        val pairedHostName: String = "",
     ) {
         val sampleRate: Int get() = SAMPLE_RATE
-        val effectiveTargetIp: String
-            get() = if (transportMode == AppPrefs.TRANSPORT_USB) "127.0.0.1" else targetIp.trim()
         val packetSamples: Int
             get() = ((SAMPLE_RATE * packetDurationMs) / 1000).coerceAtLeast(1) * channels
         val packetBytes: Int get() = packetSamples * 2
@@ -92,7 +93,7 @@ class StreamForegroundService : Service() {
             }
 
         fun validateErrorCode(): String? {
-            if (transportMode != AppPrefs.TRANSPORT_USB && !isValidIpv4(targetIp.trim())) {
+            if (!isValidIpv4(targetIp.trim())) {
                 return ERR_IP
             }
             if (port !in 1..65535) {
@@ -150,7 +151,7 @@ class StreamForegroundService : Service() {
         val latencyMs: Int,
         val desktopReachable: Boolean,
         val activeCodec: String,
-        val transportMode: String,
+        val activeTargetIp: String,
         val packetsSent: Long,
         val sessionId: Long,
         val startedAtMs: Long,
@@ -161,14 +162,14 @@ class StreamForegroundService : Service() {
 
     private val workerRunning = AtomicBoolean(false)
     private val focusPaused = AtomicBoolean(false)
+    private val networkChangedFlag = AtomicBoolean(false)
+    private val udpSocketResetNeeded = AtomicBoolean(false)
+    private val liveTargetAddress = AtomicReference<InetAddress?>(null)
     private var workerThread: Thread? = null
     private var heartbeatThread: Thread? = null
     @Volatile
     private var heartbeatSocket: DatagramSocket? = null
-    @Volatile
-    private var activeTcpSocket: Socket? = null
-    @Volatile
-    private var activeTcpWriteLock = Any()
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var audioFocusRequest: AudioFocusRequest? = null
@@ -279,7 +280,10 @@ class StreamForegroundService : Service() {
         } else {
             AppPrefs.CODEC_PCM16
         }
-        activeTransport = config.transportMode
+        activeTargetIp = config.targetIp.trim()
+        networkChangedFlag.set(false)
+        udpSocketResetNeeded.set(false)
+        liveTargetAddress.set(runCatching { InetAddress.getByName(config.targetIp.trim()) }.getOrNull())
         sessionId = generatePositiveSessionId()
         startedAtMs = System.currentTimeMillis()
         isStreaming.set(true)
@@ -287,9 +291,8 @@ class StreamForegroundService : Service() {
         savePersistedConfig(this, config)
         promoteForeground(config)
         acquireWakeLock()
-        if (config.transportMode == AppPrefs.TRANSPORT_WIFI) {
-            acquireWifiLock()
-        }
+        acquireWifiLock()
+        registerNetworkCallback()
         requestAudioFocus()
         StreamTileService.requestRefresh(this)
         notifyStateChanged()
@@ -311,6 +314,7 @@ class StreamForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        unregisterNetworkCallback()
         stopWorker()
         abandonAudioFocus()
         releaseWakeLock()
@@ -320,6 +324,10 @@ class StreamForegroundService : Service() {
         desktopReachable.set(true)
         pausedByCall.set(false)
         focusPaused.set(false)
+        networkChangedFlag.set(false)
+        udpSocketResetNeeded.set(false)
+        liveTargetAddress.set(null)
+        activeTargetIp = ""
         isMuted.set(false)
         if (isStreaming.getAndSet(false)) {
             sessionId = 0L
@@ -329,6 +337,35 @@ class StreamForegroundService : Service() {
             notifyStateChanged()
         }
         super.onDestroy()
+    }
+
+    private fun registerNetworkCallback() {
+        unregisterNetworkCallback()
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                networkChangedFlag.set(true)
+                udpSocketResetNeeded.set(true)
+            }
+
+            override fun onLinkPropertiesChanged(
+                network: Network,
+                linkProperties: android.net.LinkProperties,
+            ) {
+                networkChangedFlag.set(true)
+            }
+        }
+        networkCallback = callback
+        runCatching {
+            cm.registerNetworkCallback(NetworkRequest.Builder().build(), callback)
+        }
+    }
+
+    private fun unregisterNetworkCallback() {
+        val cb = networkCallback ?: return
+        networkCallback = null
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        runCatching { cm.unregisterNetworkCallback(cb) }
     }
 
     private fun requestAudioFocus() {
@@ -384,7 +421,7 @@ class StreamForegroundService : Service() {
         workerThread = thread
         thread.start()
 
-        if (config.transportMode == AppPrefs.TRANSPORT_WIFI && config.port in 1..65534) {
+        if (config.port in 1..65534) {
             val hbThread = Thread({
                 runUdpHeartbeatLoop(config)
             }, "MicOWirelessHeartbeatThread")
@@ -397,8 +434,6 @@ class StreamForegroundService : Service() {
         workerRunning.set(false)
         runCatching { heartbeatSocket?.close() }
         heartbeatSocket = null
-        runCatching { activeTcpSocket?.close() }
-        activeTcpSocket = null
 
         val hbThread = heartbeatThread
         heartbeatThread = null
@@ -434,50 +469,99 @@ class StreamForegroundService : Service() {
     }
 
     private fun runUdpHeartbeatLoop(config: StreamConfig) {
-        val targetAddress = runCatching { InetAddress.getByName(config.effectiveTargetIp) }.getOrNull() ?: return
         val discoveryPort = config.port + DesktopDiscovery.DISCOVERY_PORT_OFFSET
         val deviceName = friendlyDeviceName()
 
-        val socket = runCatching { DatagramSocket() }.getOrNull() ?: return
+        var socket = runCatching { DatagramSocket() }.getOrNull() ?: return
         heartbeatSocket = socket
         var missedPings = 0
+        var lastRediscoverMs = 0L
         val recvBuffer = ByteArray(1024)
 
         try {
             socket.soTimeout = 1_000
             while (workerRunning.get() && !Thread.currentThread().isInterrupted) {
-                val sentAt = SystemClock.elapsedRealtime()
-                val lastRtt = latencyMs.get().takeIf { it >= 0 }
-                val payload = DesktopDiscovery.buildPingPayload(sentAt, lastRtt, deviceName)
-                runCatching {
-                    socket.send(DatagramPacket(payload, payload.size, targetAddress, discoveryPort))
+                val netChanged = networkChangedFlag.getAndSet(false)
+                if (netChanged) {
+                    runCatching { socket.close() }
+                    socket = runCatching { DatagramSocket().apply { soTimeout = 1_000 } }.getOrNull()
+                        ?: break
+                    heartbeatSocket = socket
                 }
 
-                val packet = DatagramPacket(recvBuffer, recvBuffer.size)
-                val gotPong = try {
-                    socket.receive(packet)
-                    val text = String(packet.data, packet.offset, packet.length, Charsets.UTF_8)
-                    val pong = DesktopDiscovery.parsePongPayload(text)
-                    pong != null && pong.sentAtMs == sentAt
-                } catch (_: Exception) {
-                    false
-                }
-
-                if (!workerRunning.get()) break
-
-                if (gotPong) {
-                    val rtt = (SystemClock.elapsedRealtime() - sentAt).coerceIn(0L, 9_999L).toInt()
-                    missedPings = 0
-                    latencyMs.set(rtt)
-                    desktopReachable.set(true)
-                    notifyStateChanged()
-                } else {
-                    missedPings += 1
-                    if (missedPings >= 3) {
-                        val changed = desktopReachable.getAndSet(false) || latencyMs.get() >= 0
-                        latencyMs.set(-1)
-                        if (changed) {
+                val nowMs = SystemClock.elapsedRealtime()
+                val shouldRediscover = config.pairedHostId.isNotBlank() &&
+                    (netChanged || missedPings >= 2) &&
+                    (nowMs - lastRediscoverMs >= 2_500L)
+                if (shouldRediscover) {
+                    lastRediscoverMs = nowMs
+                    val found = DesktopDiscovery.findPairedDesktop(
+                        audioPort = config.port,
+                        pairedHostId = config.pairedHostId,
+                        pairCode = config.pairCode,
+                        secureMode = config.secureMode,
+                        lastKnownIp = activeTargetIp.ifBlank { config.targetIp },
+                        deviceName = deviceName,
+                        timeoutMs = 900,
+                    )
+                    if (found != null && workerRunning.get()) {
+                        val resolvedAddr = runCatching { InetAddress.getByName(found.ip) }.getOrNull()
+                        if (resolvedAddr != null) {
+                            val ipChanged = activeTargetIp != found.ip
+                            liveTargetAddress.set(resolvedAddr)
+                            activeTargetIp = found.ip
+                            if (ipChanged) {
+                                udpSocketResetNeeded.set(true)
+                                AppPrefs(this).targetIp = found.ip
+                                activeConfig = activeConfig?.copy(targetIp = found.ip)
+                                activeConfig?.let {
+                                    savePersistedConfig(this, it)
+                                    updateNotification(it)
+                                }
+                            }
+                            missedPings = 0
+                            desktopReachable.set(true)
                             notifyStateChanged()
+                        }
+                    }
+                }
+
+                val targetAddress = liveTargetAddress.get()
+                    ?: runCatching { InetAddress.getByName(activeTargetIp.ifBlank { config.targetIp }) }.getOrNull()
+                if (targetAddress != null) {
+                    val sentAt = SystemClock.elapsedRealtime()
+                    val lastRtt = latencyMs.get().takeIf { it >= 0 }
+                    val payload = DesktopDiscovery.buildPingPayload(sentAt, lastRtt, deviceName)
+                    runCatching {
+                        socket.send(DatagramPacket(payload, payload.size, targetAddress, discoveryPort))
+                    }
+
+                    val packet = DatagramPacket(recvBuffer, recvBuffer.size)
+                    val gotPong = try {
+                        socket.receive(packet)
+                        val text = String(packet.data, packet.offset, packet.length, Charsets.UTF_8)
+                        val pong = DesktopDiscovery.parsePongPayload(text)
+                        pong != null && pong.sentAtMs == sentAt
+                    } catch (_: Exception) {
+                        false
+                    }
+
+                    if (!workerRunning.get()) break
+
+                    if (gotPong) {
+                        val rtt = (SystemClock.elapsedRealtime() - sentAt).coerceIn(0L, 9_999L).toInt()
+                        missedPings = 0
+                        latencyMs.set(rtt)
+                        desktopReachable.set(true)
+                        notifyStateChanged()
+                    } else {
+                        missedPings += 1
+                        if (missedPings >= 3) {
+                            val changed = desktopReachable.getAndSet(false) || latencyMs.get() >= 0
+                            latencyMs.set(-1)
+                            if (changed) {
+                                notifyStateChanged()
+                            }
                         }
                     }
                 }
@@ -496,74 +580,42 @@ class StreamForegroundService : Service() {
         }
     }
 
-    private fun startTcpReader(socket: Socket, lastPingSentAt: AtomicLong) {
-        Thread({
-            var missedCount = 0
-            try {
-                val input = socket.getInputStream()
-                while (workerRunning.get() && !socket.isClosed) {
-                    val frame = Mow2Protocol.readTcpFrame(input) ?: break
-                    if (frame.first == Mow2Protocol.TCP_FRAME_CONTROL) {
-                        val text = String(frame.second, Charsets.UTF_8)
-                        val pong = DesktopDiscovery.parsePongPayload(text)
-                        val sentAt = lastPingSentAt.get()
-                        if (pong != null && sentAt > 0L && pong.sentAtMs == sentAt) {
-                            val rtt = (SystemClock.elapsedRealtime() - sentAt).coerceIn(0L, 9_999L).toInt()
-                            missedCount = 0
-                            latencyMs.set(rtt)
-                            desktopReachable.set(true)
-                            notifyStateChanged()
-                        }
-                    }
-                }
-            } catch (_: Exception) {
-                missedCount += 1
-            }
-            if (missedCount > 0 && workerRunning.get()) {
-                desktopReachable.set(false)
-                latencyMs.set(-1)
-                notifyStateChanged()
-            }
-        }, "MicOWirelessTcpReader").start()
-    }
-
-    private fun startTcpPinger(socket: Socket, lastPingSentAt: AtomicLong, deviceName: String) {
-        Thread({
-            while (workerRunning.get() && !socket.isClosed) {
-                val sentAt = SystemClock.elapsedRealtime()
-                lastPingSentAt.set(sentAt)
-                val lastRtt = latencyMs.get().takeIf { it >= 0 }
-                val payload = DesktopDiscovery.buildPingPayload(sentAt, lastRtt, deviceName)
-                val framed = Mow2Protocol.wrapTcpFrame(Mow2Protocol.TCP_FRAME_CONTROL, payload)
-                val ok = runCatching {
-                    synchronized(activeTcpWriteLock) {
-                        socket.getOutputStream().write(framed)
-                        socket.getOutputStream().flush()
-                    }
-                }.isSuccess
-                if (!ok) {
-                    break
-                }
-                try {
-                    Thread.sleep(1_500L)
-                } catch (_: InterruptedException) {
-                    break
-                }
-            }
-        }, "MicOWirelessTcpPinger").start()
-    }
-
     @SuppressLint("MissingPermission")
     private fun runAudioStreamLoop(
         config: StreamConfig,
         streamSessionId: Long,
     ) {
         var fatalError: String? = null
-        val isUsb = config.transportMode == AppPrefs.TRANSPORT_USB
         val deviceName = friendlyDeviceName()
 
         try {
             Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
+
+            var initialIp = config.targetIp.trim()
+            if (config.pairedHostId.isNotBlank()) {
+                val found = DesktopDiscovery.findPairedDesktop(
+                    audioPort = config.port,
+                    pairedHostId = config.pairedHostId,
+                    pairCode = config.pairCode,
+                    secureMode = config.secureMode,
+                    lastKnownIp = initialIp,
+                    deviceName = deviceName,
+                    timeoutMs = 800,
+                )
+                if (found != null && workerRunning.get()) {
+                    initialIp = found.ip
+                    AppPrefs(this).targetIp = found.ip
+                    activeConfig = activeConfig?.copy(targetIp = found.ip)
+                    activeConfig?.let {
+                        savePersistedConfig(this, it)
+                        updateNotification(it)
+                    }
+                }
+            }
+            activeTargetIp = initialIp
+            val fallbackAddress = InetAddress.getByName(initialIp)
+            liveTargetAddress.set(fallbackAddress)
+            notifyStateChanged()
 
             val pairingKey: SecretKeySpec? = if (config.secureMode) {
                 Mow2Protocol.derivePairingKey(config.pairCode)
@@ -604,12 +656,8 @@ class StreamForegroundService : Service() {
             }
             notifyStateChanged()
 
-            val targetAddress = InetAddress.getByName(config.effectiveTargetIp)
-            var udpSocket: DatagramSocket? = if (!isUsb) DatagramSocket() else null
+            var udpSocket: DatagramSocket? = DatagramSocket()
             var udpErrors = 0
-            var tcpSocket: Socket? = null
-            var tcpLastConnectAttemptMs = 0L
-            val lastPingSentAt = AtomicLong(0L)
 
             val audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
             var sequence = 0
@@ -766,28 +814,11 @@ class StreamForegroundService : Service() {
                                 listOf(pcmBuffer)
                             }
 
-                            if (isUsb) {
-                                val now = SystemClock.elapsedRealtime()
-                                if ((tcpSocket == null || tcpSocket.isClosed) && now - tcpLastConnectAttemptMs >= 750L) {
-                                    tcpLastConnectAttemptMs = now
-                                    val candidate = Socket()
-                                    val connected = runCatching {
-                                        candidate.tcpNoDelay = true
-                                        candidate.connect(InetSocketAddress("127.0.0.1", config.port), 1_500)
-                                    }.isSuccess
-                                    if (connected) {
-                                        tcpSocket = candidate
-                                        activeTcpSocket = candidate
-                                        desktopReachable.set(true)
-                                        startTcpReader(candidate, lastPingSentAt)
-                                        startTcpPinger(candidate, lastPingSentAt, deviceName)
-                                        notifyStateChanged()
-                                    } else {
-                                        runCatching { candidate.close() }
-                                        desktopReachable.set(false)
-                                        latencyMs.set(-1)
-                                    }
-                                }
+                            val targetAddress = liveTargetAddress.get() ?: fallbackAddress
+                            if (udpSocketResetNeeded.getAndSet(false)) {
+                                runCatching { udpSocket?.close() }
+                                udpSocket = runCatching { DatagramSocket() }.getOrNull()
+                                udpErrors = 0
                             }
 
                             for (audioPayload in payloads) {
@@ -804,42 +835,20 @@ class StreamForegroundService : Service() {
                                 )
                                 sequence += 1
 
-                                if (isUsb) {
-                                    val sock = tcpSocket
-                                    if (sock != null && !sock.isClosed) {
-                                        val framed = Mow2Protocol.wrapTcpFrame(Mow2Protocol.TCP_FRAME_AUDIO, packet)
-                                        val sent = runCatching {
-                                            synchronized(activeTcpWriteLock) {
-                                                sock.getOutputStream().write(framed)
-                                                sock.getOutputStream().flush()
-                                            }
-                                        }.isSuccess
-                                        if (sent) {
-                                            packetsSent.incrementAndGet()
-                                        } else {
+                                val sock = udpSocket ?: runCatching { DatagramSocket() }.getOrNull().also { udpSocket = it }
+                                if (sock != null) {
+                                    val sent = runCatching {
+                                        sock.send(DatagramPacket(packet, packet.size, targetAddress, config.port))
+                                    }.isSuccess
+                                    if (sent) {
+                                        udpErrors = 0
+                                        packetsSent.incrementAndGet()
+                                    } else {
+                                        udpErrors += 1
+                                        if (udpErrors >= 5) {
                                             runCatching { sock.close() }
-                                            if (activeTcpSocket === sock) activeTcpSocket = null
-                                            tcpSocket = null
-                                            desktopReachable.set(false)
-                                            latencyMs.set(-1)
-                                        }
-                                    }
-                                } else {
-                                    val sock = udpSocket ?: runCatching { DatagramSocket() }.getOrNull().also { udpSocket = it }
-                                    if (sock != null) {
-                                        val sent = runCatching {
-                                            sock.send(DatagramPacket(packet, packet.size, targetAddress, config.port))
-                                        }.isSuccess
-                                        if (sent) {
+                                            udpSocket = runCatching { DatagramSocket() }.getOrNull()
                                             udpErrors = 0
-                                            packetsSent.incrementAndGet()
-                                        } else {
-                                            udpErrors += 1
-                                            if (udpErrors >= 5) {
-                                                runCatching { sock.close() }
-                                                udpSocket = runCatching { DatagramSocket() }.getOrNull()
-                                                udpErrors = 0
-                                            }
                                         }
                                     }
                                 }
@@ -881,8 +890,6 @@ class StreamForegroundService : Service() {
             } finally {
                 runCatching { opusEncoder?.release() }
                 runCatching { udpSocket?.close() }
-                runCatching { tcpSocket?.close() }
-                activeTcpSocket = null
             }
         } catch (error: Exception) {
             if (workerRunning.get()) {
@@ -902,6 +909,7 @@ class StreamForegroundService : Service() {
         if (clearPrefs) {
             clearPersistedState(this)
         }
+        unregisterNetworkCallback()
         stopWorker()
         abandonAudioFocus()
         releaseWakeLock()
@@ -910,6 +918,10 @@ class StreamForegroundService : Service() {
         isMuted.set(false)
         focusPaused.set(false)
         pausedByCall.set(false)
+        networkChangedFlag.set(false)
+        udpSocketResetNeeded.set(false)
+        liveTargetAddress.set(null)
+        activeTargetIp = ""
         audioLevelMilli.set(0)
         latencyMs.set(-1)
         desktopReachable.set(true)
@@ -977,7 +989,7 @@ class StreamForegroundService : Service() {
             .setContentText(
                 getString(
                     R.string.notif_content_fmt,
-                    config.effectiveTargetIp,
+                    activeTargetIp.ifBlank { config.targetIp },
                     config.port,
                     securityLabel,
                     config.packetDurationMs,
@@ -1077,7 +1089,8 @@ class StreamForegroundService : Service() {
         private const val EXTRA_INPUT_DEVICE_ID = "inputDeviceId"
         private const val EXTRA_CODEC = "codec"
         private const val EXTRA_OPUS_BITRATE = "opusBitrateKbps"
-        private const val EXTRA_TRANSPORT = "transportMode"
+        private const val EXTRA_PAIRED_HOST_ID = "pairedHostId"
+        private const val EXTRA_PAIRED_HOST_NAME = "pairedHostName"
         private const val PREF_WANT_STREAMING = "wantStreaming"
 
         private val mainHandler = Handler(Looper.getMainLooper())
@@ -1108,7 +1121,7 @@ class StreamForegroundService : Service() {
         private var activeCodec: String = AppPrefs.CODEC_PCM16
 
         @Volatile
-        private var activeTransport: String = AppPrefs.TRANSPORT_WIFI
+        private var activeTargetIp: String = ""
 
         @Volatile
         private var lastError: String? = null
@@ -1128,6 +1141,7 @@ class StreamForegroundService : Service() {
             val level = if (streaming && !muted && !paused) audioLevelMilli.get() / 1000f else 0f
             val rtt = if (streaming) latencyMs.get() else -1
             val reachable = if (streaming) desktopReachable.get() else true
+            val resolvedIp = if (streaming) activeTargetIp.ifBlank { currentConfig?.targetIp.orEmpty() } else ""
             return StreamStatus(
                 isStreaming = streaming,
                 isMuted = muted,
@@ -1136,7 +1150,7 @@ class StreamForegroundService : Service() {
                 latencyMs = rtt,
                 desktopReachable = reachable,
                 activeCodec = activeCodec,
-                transportMode = activeTransport,
+                activeTargetIp = resolvedIp,
                 packetsSent = packetsSent.get(),
                 sessionId = sessionId,
                 startedAtMs = startedAtMs,
@@ -1184,7 +1198,8 @@ class StreamForegroundService : Service() {
                 putExtra(EXTRA_INPUT_DEVICE_ID, config.inputDeviceId)
                 putExtra(EXTRA_CODEC, config.codec)
                 putExtra(EXTRA_OPUS_BITRATE, config.opusBitrateKbps)
-                putExtra(EXTRA_TRANSPORT, config.transportMode)
+                putExtra(EXTRA_PAIRED_HOST_ID, config.pairedHostId)
+                putExtra(EXTRA_PAIRED_HOST_NAME, config.pairedHostName)
             }
             ContextCompat.startForegroundService(context, intent)
         }
@@ -1217,7 +1232,8 @@ class StreamForegroundService : Service() {
                 inputDeviceId = intent.getIntExtra(EXTRA_INPUT_DEVICE_ID, AudioInputManager.AUTO_DEVICE_ID),
                 codec = intent.getStringExtra(EXTRA_CODEC)?.ifBlank { AppPrefs.CODEC_OPUS } ?: AppPrefs.CODEC_OPUS,
                 opusBitrateKbps = intent.getIntExtra(EXTRA_OPUS_BITRATE, AppPrefs.DEFAULT_OPUS_BITRATE_KBPS),
-                transportMode = intent.getStringExtra(EXTRA_TRANSPORT)?.ifBlank { AppPrefs.TRANSPORT_WIFI } ?: AppPrefs.TRANSPORT_WIFI,
+                pairedHostId = intent.getStringExtra(EXTRA_PAIRED_HOST_ID)?.trim().orEmpty(),
+                pairedHostName = intent.getStringExtra(EXTRA_PAIRED_HOST_NAME)?.trim().orEmpty(),
             )
             return if (config.validateError() == null) config else null
         }
@@ -1238,7 +1254,8 @@ class StreamForegroundService : Service() {
                 .putInt(EXTRA_INPUT_DEVICE_ID, config.inputDeviceId)
                 .putString(EXTRA_CODEC, config.codec)
                 .putInt(EXTRA_OPUS_BITRATE, config.opusBitrateKbps)
-                .putString(EXTRA_TRANSPORT, config.transportMode)
+                .putString(EXTRA_PAIRED_HOST_ID, config.pairedHostId)
+                .putString(EXTRA_PAIRED_HOST_NAME, config.pairedHostName)
                 .apply()
         }
 
@@ -1258,7 +1275,8 @@ class StreamForegroundService : Service() {
                 inputDeviceId = prefs.getInt(EXTRA_INPUT_DEVICE_ID, AudioInputManager.AUTO_DEVICE_ID),
                 codec = prefs.getString(EXTRA_CODEC, AppPrefs.CODEC_OPUS)?.ifBlank { AppPrefs.CODEC_OPUS } ?: AppPrefs.CODEC_OPUS,
                 opusBitrateKbps = prefs.getInt(EXTRA_OPUS_BITRATE, AppPrefs.DEFAULT_OPUS_BITRATE_KBPS),
-                transportMode = prefs.getString(EXTRA_TRANSPORT, AppPrefs.TRANSPORT_WIFI)?.ifBlank { AppPrefs.TRANSPORT_WIFI } ?: AppPrefs.TRANSPORT_WIFI,
+                pairedHostId = prefs.getString(EXTRA_PAIRED_HOST_ID, "")?.trim().orEmpty(),
+                pairedHostName = prefs.getString(EXTRA_PAIRED_HOST_NAME, "")?.trim().orEmpty(),
             )
             return if (config.validateError() == null) config else null
         }
