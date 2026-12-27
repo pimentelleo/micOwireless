@@ -1907,11 +1907,76 @@ fn classify_firewall_status(
 }
 
 #[cfg(target_os = "windows")]
-fn check_firewall_status_sync(port: u16) -> Result<FirewallStatus, String> {
+fn run_powershell_with_timeout(
+    args: &[&str],
+    timeout: Duration,
+) -> Result<std::process::Output, String> {
+    use std::io::Read;
     use std::os::windows::process::CommandExt;
-    use std::process::Command;
+    use std::process::{Command, Stdio};
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut child = Command::new("powershell")
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map_err(|error| format!("Could not launch PowerShell: {error}"))?;
+
+    let mut stdout_pipe = child.stdout.take();
+    let mut stderr_pipe = child.stderr.take();
+    let stdout_thread = thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(ref mut pipe) = stdout_pipe {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let stderr_thread = thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(ref mut pipe) = stderr_pipe {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+        buf
+    });
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = stdout_thread.join();
+                    let _ = stderr_thread.join();
+                    return Err(String::from("Windows Firewall operation timed out."));
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_thread.join();
+                let _ = stderr_thread.join();
+                return Err(format!("Failed while waiting for PowerShell: {error}"));
+            }
+        }
+    };
+
+    let stdout = stdout_thread.join().unwrap_or_default();
+    let stderr = stderr_thread.join().unwrap_or_default();
+    Ok(std::process::Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+#[cfg(target_os = "windows")]
+fn check_firewall_status_sync(port: u16) -> Result<FirewallStatus, String> {
     let discovery_port = port
         .checked_add(DISCOVERY_PORT_OFFSET)
         .ok_or_else(|| String::from("Port cannot reserve discovery channel."))?;
@@ -1924,11 +1989,11 @@ fn check_firewall_status_sync(port: u16) -> Result<FirewallStatus, String> {
     let script = format!(
         r#"
 $ErrorActionPreference = 'SilentlyContinue'
-function Test-PortMatch($localPort, [int]$target) {{
-  if ($null -eq $localPort) {{ return $false }}
-  foreach ($p in @($localPort)) {{
-    $s = "$p".Trim()
-    if ($s -eq 'Any') {{ return $true }}
+function Test-PortMatch([string]$ports, [int]$target, [bool]$allowWildcard) {{
+  if ([string]::IsNullOrWhiteSpace($ports) -or $ports.Trim() -eq '*') {{ return $allowWildcard }}
+  foreach ($part in $ports.Split(',')) {{
+    $s = $part.Trim()
+    if ($s -eq '*') {{ if ($allowWildcard) {{ return $true }} else {{ continue }} }}
     if ($s -match '^(\d+)-(\d+)$') {{
       if ($target -ge [int]$Matches[1] -and $target -le [int]$Matches[2]) {{ return $true }}
     }} elseif ($s -match '^\d+$' -and [int]$s -eq $target) {{
@@ -1940,34 +2005,51 @@ function Test-PortMatch($localPort, [int]$target) {{
 $port = {port}
 $dPort = {discovery_port}
 $exe = '{exe_path}'
-$netCat = (Get-NetConnectionProfile | Select-Object -First 1 -ExpandProperty NetworkCategory)
-if (-not $netCat) {{ $netCat = 'Unknown' }}
-$profileName = if ($netCat -eq 'DomainAuthenticated') {{ 'Domain' }} elseif ($netCat -eq 'Public') {{ 'Public' }} else {{ 'Private' }}
-$fwEnabled = [bool](Get-NetFirewallProfile -Name $profileName | Select-Object -First 1 -ExpandProperty Enabled)
-$allowAudio = $false
-$allowDisc = $false
-$portFilters = Get-NetFirewallPortFilter | Where-Object {{ ($_.Protocol -eq 'UDP' -or $_.Protocol -eq 'Any') -and ((Test-PortMatch $_.LocalPort $port) -or (Test-PortMatch $_.LocalPort $dPort)) }}
-foreach ($pf in $portFilters) {{
-  $rule = Get-NetFirewallRule -AssociatedNetFirewallPortFilter $pf | Where-Object {{ $_.Direction -eq 'Inbound' -and $_.Enabled -eq 'True' -and $_.Action -eq 'Allow' -and ($_.Profile -eq 'Any' -or "$($_.Profile)" -match $profileName) }}
-  if ($rule) {{
-    if (Test-PortMatch $pf.LocalPort $port) {{ $allowAudio = $true }}
-    if (Test-PortMatch $pf.LocalPort $dPort) {{ $allowDisc = $true }}
+$fw = New-Object -ComObject HNetCfg.FwPolicy2
+$profMask = [int]$fw.CurrentProfileTypes
+$enabledMask = 0
+foreach ($bit in @(1, 2, 4)) {{
+  if ((($profMask -band $bit) -ne 0) -and [bool]$fw.FirewallEnabled($bit)) {{
+    $enabledMask = $enabledMask -bor $bit
   }}
 }}
+$fwEnabled = ($enabledMask -ne 0)
+if (($profMask -band 1) -ne 0) {{ $netCat = 'DomainAuthenticated' }}
+elseif (($profMask -band 2) -ne 0) {{ $netCat = 'Private' }}
+elseif (($profMask -band 4) -ne 0) {{ $netCat = 'Public' }}
+else {{ $netCat = 'Unknown' }}
+$requiredMask = if ($enabledMask -ne 0) {{ $enabledMask }} elseif (($profMask -band 7) -ne 0) {{ $profMask -band 7 }} else {{ 2 }}
+$allowAudio = $false
+$allowDisc = $false
 $appAllow = $false
 $appBlock = $false
-if ($exe) {{
-  $appFilters = Get-NetFirewallApplicationFilter | Where-Object {{ $_.Program -and ($_.Program -ieq $exe) }}
-  foreach ($af in $appFilters) {{
-    $rule = Get-NetFirewallRule -AssociatedNetFirewallApplicationFilter $af | Where-Object {{ $_.Direction -eq 'Inbound' -and $_.Enabled -eq 'True' -and ($_.Profile -eq 'Any' -or "$($_.Profile)" -match $profileName) }}
-    if ($rule) {{
-      if ($rule.Action -eq 'Block') {{ $appBlock = $true }}
-      if ($rule.Action -eq 'Allow') {{ $appAllow = $true }}
+foreach ($r in $fw.Rules) {{
+  if (-not $r.Enabled) {{ continue }}
+  if ([int]$r.Direction -ne 1) {{ continue }}
+  $proto = [int]$r.Protocol
+  if ($proto -ne 17 -and $proto -ne 256) {{ continue }}
+  $rProf = [int]$r.Profiles
+  $app = if ($r.ApplicationName) {{ [Environment]::ExpandEnvironmentVariables($r.ApplicationName) }} else {{ '' }}
+  if ($app) {{
+    if ($exe -and ($app -ieq $exe)) {{
+      if ([int]$r.Action -eq 0 -and (($rProf -band $requiredMask) -ne 0)) {{
+        $appBlock = $true
+      }} elseif ([int]$r.Action -eq 1 -and (($rProf -band $requiredMask) -eq $requiredMask)) {{
+        if ([string]::IsNullOrWhiteSpace($r.LocalPorts) -or $r.LocalPorts.Trim() -eq '*') {{
+          $appAllow = $true
+        }} else {{
+          if (Test-PortMatch $r.LocalPorts $port $true) {{ $allowAudio = $true }}
+          if (Test-PortMatch $r.LocalPorts $dPort $true) {{ $allowDisc = $true }}
+        }}
+      }}
     }}
+  }} elseif ([int]$r.Action -eq 1 -and (($rProf -band $requiredMask) -eq $requiredMask)) {{
+    if (Test-PortMatch $r.LocalPorts $port $false) {{ $allowAudio = $true }}
+    if (Test-PortMatch $r.LocalPorts $dPort $false) {{ $allowDisc = $true }}
   }}
 }}
 [pscustomobject]@{{
-  networkCategory = "$netCat"
+  networkCategory = $netCat
   firewallEnabled = $fwEnabled
   hasAllowRule = ($allowAudio -and $allowDisc) -or $appAllow
   hasBlockRule = $appBlock
@@ -1975,11 +2057,11 @@ if ($exe) {{
 "#
     );
 
-    let output = Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map_err(|error| format!("Could not query Windows Firewall: {error}"))?;
+    let output = run_powershell_with_timeout(
+        &["-NoProfile", "-NonInteractive", "-Command", &script],
+        Duration::from_secs(15),
+    )
+    .map_err(|error| format!("Could not query Windows Firewall: {error}"))?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -2026,10 +2108,6 @@ fn check_firewall_status_sync(port: u16) -> Result<FirewallStatus, String> {
 
 #[cfg(target_os = "windows")]
 fn configure_windows_firewall_sync(port: u16) -> Result<FirewallStatus, String> {
-    use std::os::windows::process::CommandExt;
-    use std::process::Command;
-
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let discovery_port = port
         .checked_add(DISCOVERY_PORT_OFFSET)
         .ok_or_else(|| String::from("Port cannot reserve discovery channel."))?;
@@ -2049,19 +2127,43 @@ fn configure_windows_firewall_sync(port: u16) -> Result<FirewallStatus, String> 
 $audioRule = 'micOwireless UDP Audio ({port})'
 $discRule = 'micOwireless UDP Discovery ({discovery_port})'
 $exe = '{exe_path}'
-if ($exe) {{
-  Get-NetFirewallApplicationFilter -ErrorAction SilentlyContinue |
-    Where-Object {{ $_.Program -and ($_.Program -ieq $exe) }} |
-    ForEach-Object {{
-      Get-NetFirewallRule -AssociatedNetFirewallApplicationFilter $_ -ErrorAction SilentlyContinue |
-        Where-Object {{ $_.Direction -eq 'Inbound' -and $_.Action -eq 'Block' }} |
-        Remove-NetFirewallRule -ErrorAction SilentlyContinue
+$fw = New-Object -ComObject HNetCfg.FwPolicy2
+$toRemove = @()
+foreach ($r in $fw.Rules) {{
+  $name = [string]$r.Name
+  if ($name -eq $audioRule -or $name -eq $discRule) {{
+    $toRemove += $name
+    continue
+  }}
+  if ($exe -and [int]$r.Direction -eq 1 -and [int]$r.Action -eq 0 -and $r.ApplicationName) {{
+    $app = [Environment]::ExpandEnvironmentVariables($r.ApplicationName)
+    if ($app -ieq $exe) {{
+      $toRemove += $name
     }}
+  }}
 }}
-Get-NetFirewallRule -DisplayName $audioRule -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue
-Get-NetFirewallRule -DisplayName $discRule -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue
-New-NetFirewallRule -DisplayName $audioRule -Direction Inbound -Action Allow -Protocol UDP -LocalPort {port} -Profile Private,Domain,Public | Out-Null
-New-NetFirewallRule -DisplayName $discRule -Direction Inbound -Action Allow -Protocol UDP -LocalPort {discovery_port} -Profile Private,Domain,Public | Out-Null
+foreach ($name in $toRemove) {{
+  try {{ $fw.Rules.Remove($name) }} catch {{}}
+}}
+$rAudio = New-Object -ComObject HNetCfg.FwRule
+$rAudio.Name = $audioRule
+$rAudio.Direction = 1
+$rAudio.Action = 1
+$rAudio.Protocol = 17
+$rAudio.LocalPorts = '{port}'
+$rAudio.Profiles = 7
+$rAudio.Enabled = $true
+$fw.Rules.Add($rAudio)
+
+$rDisc = New-Object -ComObject HNetCfg.FwRule
+$rDisc.Name = $discRule
+$rDisc.Direction = 1
+$rDisc.Action = 1
+$rDisc.Protocol = 17
+$rDisc.LocalPorts = '{discovery_port}'
+$rDisc.Profiles = 7
+$rDisc.Enabled = $true
+$fw.Rules.Add($rDisc)
 "#
     );
     std::fs::write(&script_path, script_body)
@@ -2069,12 +2171,12 @@ New-NetFirewallRule -DisplayName $discRule -Direction Inbound -Action Allow -Pro
 
     let escaped_script = script_path.to_string_lossy().replace('\'', "''");
     let launch_cmd = format!(
-        "Start-Process -FilePath 'powershell' -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File','{escaped_script}')"
+        "$p = Start-Process -FilePath 'powershell' -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File','{escaped_script}'); exit $p.ExitCode"
     );
-    let run_result = Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &launch_cmd])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output();
+    let run_result = run_powershell_with_timeout(
+        &["-NoProfile", "-NonInteractive", "-Command", &launch_cmd],
+        Duration::from_secs(90),
+    );
     let _ = std::fs::remove_file(&script_path);
 
     let output = run_result

@@ -247,6 +247,8 @@ function App() {
   const [firewallStatus, setFirewallStatus] = useState<FirewallStatus | null>(null);
   const [checkingFirewall, setCheckingFirewall] = useState(false);
   const [configuringFirewall, setConfiguringFirewall] = useState(false);
+  const [firewallError, setFirewallError] = useState<string | null>(null);
+  const firewallReqIdRef = useRef(0);
   const [virtualAudio, setVirtualAudio] = useState<VirtualAudioStatus | null>(null);
   const [installingVbCable, setInstallingVbCable] = useState(false);
   const [vbCableNotice, setVbCableNotice] = useState<string | null>(null);
@@ -746,16 +748,24 @@ function App() {
     if (!Number.isInteger(targetPort) || targetPort < 1 || targetPort > 65534) {
       return;
     }
+    const reqId = ++firewallReqIdRef.current;
     setCheckingFirewall(true);
+    setFirewallError(null);
     try {
       const result = await invoke<FirewallStatus>("check_firewall_status", {
         port: targetPort,
       });
-      setFirewallStatus(result);
+      if (reqId === firewallReqIdRef.current) {
+        setFirewallStatus(result);
+      }
     } catch (err) {
-      setError(String(err));
+      if (reqId === firewallReqIdRef.current) {
+        setFirewallError(String(err));
+      }
     } finally {
-      setCheckingFirewall(false);
+      if (reqId === firewallReqIdRef.current) {
+        setCheckingFirewall(false);
+      }
     }
   };
 
@@ -764,18 +774,27 @@ function App() {
       setError(t.errInvalidPort);
       return;
     }
+    const reqId = ++firewallReqIdRef.current;
     setError(null);
+    setFirewallError(null);
+    setCheckingFirewall(false);
     setConfiguringFirewall(true);
     try {
       const result = await invoke<FirewallStatus>("configure_windows_firewall", {
         port: parsedPort,
       });
-      setFirewallStatus(result);
-      setNotice(t.fwUpdatedNotice(parsedPort, discoveryPort));
+      if (reqId === firewallReqIdRef.current) {
+        setFirewallStatus(result);
+        setNotice(t.fwUpdatedNotice(parsedPort, discoveryPort));
+      }
     } catch (err) {
-      setError(String(err));
+      if (reqId === firewallReqIdRef.current) {
+        setFirewallError(String(err));
+      }
     } finally {
-      setConfiguringFirewall(false);
+      if (reqId === firewallReqIdRef.current) {
+        setConfiguringFirewall(false);
+      }
     }
   };
 
@@ -1387,6 +1406,7 @@ function App() {
                       {configuringFirewall ? t.fwWaitingUac : t.fwAllowAdmin}
                     </button>
                   </div>
+                  {firewallError ? <p className="error">{firewallError}</p> : null}
                   {firewallStatus?.fixCommand ? (
                     <details className="fw-details">
                       <summary>{t.fwManualSummary}</summary>
