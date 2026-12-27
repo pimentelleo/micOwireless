@@ -74,7 +74,7 @@ body {
 .studio-shell {
   min-height: 100vh;
   display: grid;
-  grid-template-rows: 48px 1fr;
+  grid-template-rows: 42px 1fr;
   background: var(--bg);
 }
 
@@ -84,7 +84,7 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 0 18px;
+  padding: 0 16px;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
   position: sticky;
@@ -163,18 +163,18 @@ body {
   font-weight: 700;
 }
 
-/* Body with Left Studio Rail */
+/* Body with Left Icon-Only Studio Rail */
 .studio-body {
   display: grid;
-  grid-template-columns: 76px minmax(0, 1fr);
-  min-height: calc(100vh - 48px);
+  grid-template-columns: 58px minmax(0, 1fr);
+  min-height: calc(100vh - 42px);
 }
 
 .studio-rail {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
+  gap: 10px;
   padding: 14px 8px;
   background: var(--surface);
   border-right: 1px solid var(--border);
@@ -182,18 +182,16 @@ body {
 
 .rail-btn {
   position: relative;
-  width: 60px;
-  padding: 10px 4px;
+  width: 40px;
+  height: 40px;
+  padding: 0;
   border: 1px solid transparent;
   border-radius: 12px;
   background: transparent;
   color: var(--muted);
   display: flex;
-  flex-direction: column;
   align-items: center;
-  gap: 4px;
-  font-size: 0.67rem;
-  font-weight: 600;
+  justify-content: center;
   cursor: pointer;
   transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
 }
@@ -215,8 +213,8 @@ body {
 
 .rail-dot {
   position: absolute;
-  top: 7px;
-  right: 11px;
+  top: 6px;
+  right: 6px;
   width: 7px;
   height: 7px;
   border-radius: 999px;
@@ -225,16 +223,87 @@ body {
 
 /* Main Stage */
 .studio-main {
-  padding: 20px 24px 32px;
+  padding: 18px 20px 22px;
   overflow-y: auto;
 }
 
 .studio-stage {
-  max-width: 720px;
+  max-width: 680px;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+
+/* Compact inline alert strip */
+.studio-strip {
+  background: var(--surface);
+  border: 1px solid var(--warn);
+  border-radius: 10px;
+  padding: 9px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 0.78rem;
+}
+
+.studio-strip.is-update {
+  border-color: var(--accent);
+}
+
+.studio-strip-text {
+  min-width: 0;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.studio-strip-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+/* Unboxed Channel Header (Option 1 Mockup) */
+.channel-header-unboxed {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 2px 2px 4px;
+}
+
+.channel-meta {
+  min-width: 0;
+}
+
+.channel-title {
+  margin: 2px 0 1px;
+  font-size: 1.15rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.channel-sub {
+  margin: 0;
+  font-size: 0.76rem;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.channel-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
 }
 
 /* Cards */
@@ -335,10 +404,15 @@ button.primary:enabled:hover {
 button.on-air-btn {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  padding: 10px 18px;
+  gap: 7px;
+  padding: 9px 16px;
+  border-radius: 11px;
+  font-size: 0.8rem;
   font-weight: 700;
   letter-spacing: 0.02em;
+  background: var(--surface-2);
+  border-color: var(--border);
+  color: var(--text);
 }
 
 button.on-air-btn.is-live {
@@ -348,22 +422,35 @@ button.on-air-btn.is-live {
   box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
-button.mute-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 10px 14px;
+button.on-air-btn.is-muted {
+  background: var(--warn);
+  border-color: var(--warn);
+  color: #111827;
 }
 
-button.mute-btn.is-muted {
+button.mute-icon-btn {
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  border-radius: 11px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--surface-2);
+  border-color: var(--border);
+  color: var(--text);
+  flex-shrink: 0;
+}
+
+button.mute-icon-btn.is-muted {
   background: var(--warn);
   border-color: var(--warn);
   color: #111827;
 }
 
 button.compact-btn {
-  padding: 7px 12px;
-  font-size: 0.8rem;
+  padding: 6px 11px;
+  font-size: 0.76rem;
 }
 
 button.icon-btn {
@@ -376,13 +463,32 @@ button.icon-btn {
   flex-shrink: 0;
 }
 
-/* LED VU Meter Rack */
-.led-meter-rack {
-  margin-top: 16px;
-  padding: 14px 16px;
-  border-radius: 12px;
+button.routing-refresh-btn {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+button.routing-refresh-btn:enabled:hover {
   background: var(--surface-2);
+  color: var(--text);
+}
+
+/* Single Studio Meter & Gain Rack Card (Option 1 Mockup) */
+.studio-meter-card {
+  padding: 15px 16px;
+  border-radius: 12px;
+  background: var(--surface);
   border: 1px solid var(--border);
+  box-shadow: var(--shadow);
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -396,7 +502,7 @@ button.icon-btn {
 
 .db-readout {
   font-family: var(--mono);
-  font-size: 0.82rem;
+  font-size: 0.78rem;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   color: var(--text);
@@ -404,12 +510,12 @@ button.icon-btn {
 
 .led-row {
   display: grid;
-  grid-template-columns: repeat(24, minmax(0, 1fr));
+  grid-template-columns: repeat(20, minmax(0, 1fr));
   gap: 4px;
 }
 
 .led-seg {
-  height: 14px;
+  height: 12px;
   border-radius: 2px;
   background: var(--led-off);
   transition: background-color 60ms linear;
@@ -431,7 +537,7 @@ button.icon-btn {
   display: flex;
   justify-content: space-between;
   font-family: var(--mono);
-  font-size: 0.66rem;
+  font-size: 0.64rem;
   color: var(--muted);
 }
 
@@ -443,26 +549,70 @@ button.icon-btn {
   gap: 12px;
 }
 
-.gain-row input[type="range"] {
+.gain-slider {
+  -webkit-appearance: none;
+  appearance: none;
   flex: 1;
+  height: 6px;
   margin: 0;
   padding: 0;
   border: none;
-  background: transparent;
-  accent-color: var(--accent);
+  border-radius: 999px;
+  background: linear-gradient(
+    to right,
+    var(--accent) 0%,
+    var(--accent) var(--gain-pct, 50%),
+    var(--surface-2) var(--gain-pct, 50%),
+    var(--surface-2) 100%
+  );
   cursor: pointer;
 }
 
-.gain-val {
+.gain-slider:focus {
+  outline: none;
+}
+
+.gain-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  background: var(--text);
+  border: 2px solid var(--surface);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+  cursor: pointer;
+}
+
+.gain-slider::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  background: var(--text);
+  border: 2px solid var(--surface);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+  cursor: pointer;
+}
+
+button.gain-val-btn {
   font-family: var(--mono);
-  font-size: 0.8rem;
+  font-size: 0.78rem;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
-  min-width: 42px;
+  min-width: 44px;
+  padding: 2px 4px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text);
   text-align: right;
 }
 
-/* 2-Column Studio Routing Grid */
+button.gain-val-btn:enabled:hover {
+  background: var(--surface-2);
+}
+
+/* 2-Column Compact Routing Grid */
 .routing-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -472,24 +622,58 @@ button.icon-btn {
 .routing-card {
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 14px;
-  padding: 14px 16px;
+  border-radius: 12px;
+  padding: 12px 14px;
   box-shadow: var(--shadow);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 4px;
+  min-width: 0;
 }
 
-.select-row {
+.routing-card-top {
   display: flex;
   align-items: center;
-  gap: 8px;
+  justify-content: space-between;
+  gap: 6px;
 }
 
-.select-row select {
+.routing-select {
+  width: 100%;
   margin: 0;
-  flex: 1;
-  min-width: 0;
+  padding: 2px 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text);
+  font-size: 0.84rem;
+  font-weight: 600;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.routing-select:focus {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.routing-select:disabled {
+  opacity: 0.7;
+  cursor: default;
+}
+
+.routing-select option {
+  background: var(--surface);
+  color: var(--text);
+}
+
+.routing-warn-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--warn);
+  flex-shrink: 0;
 }
 
 /* Form Controls */

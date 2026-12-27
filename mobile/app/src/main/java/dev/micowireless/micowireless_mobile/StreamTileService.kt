@@ -35,15 +35,20 @@ class StreamTileService : TileService(), StreamForegroundService.StateListener {
         }
 
         if (isLocked) {
-            unlockAndRun { launchTileStartActivity() }
+            unlockAndRun { launchMainActivityAndStart() }
         } else {
-            launchTileStartActivity()
+            launchMainActivityAndStart()
         }
     }
 
-    private fun launchTileStartActivity() {
-        val intent = Intent(this, TileStartActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
+    private fun launchMainActivityAndStart() {
+        val intent = Intent(this, MainActivity::class.java).apply {
+            action = MainActivity.ACTION_START_FROM_TILE
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP,
+            )
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             val pi = PendingIntent.getActivity(

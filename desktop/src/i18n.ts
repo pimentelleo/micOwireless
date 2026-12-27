@@ -444,7 +444,7 @@ const ptBR: Translation = {
 
   studioBadge: "STUDIO",
   channelLabel: "CANAL 01 · CELULAR",
-  onAir: "NO AR",
+  onAir: "ON AIR",
   inputLevelCode: "NÍVEL DE ENTRADA",
   gainCode: "GANHO",
   virtualOutputCode: "SAÍDA VIRTUAL",

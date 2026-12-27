@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -101,7 +101,7 @@ type DesktopSettings = {
 };
 
 const receiverSampleRate = 48_000;
-const LED_SEGMENTS = 24;
+const LED_SEGMENTS = 20;
 
 const defaultStatus: ReceiverStatus = {
   running: false,
@@ -908,9 +908,9 @@ function App() {
 
   const topbarCodec = status.connectedPhone
     ? status.connectedPhone.codec === "opus"
-      ? "OPUS"
+      ? "OPUS 64k"
       : "PCM16"
-    : "OPUS";
+    : "OPUS 64k";
   const topbarRate = status.connectedPhone
     ? `${status.connectedPhone.sampleRate / 1000} kHz`
     : "48 kHz";
@@ -929,13 +929,21 @@ function App() {
       ? status.connectedPhone.deviceName || t.phoneGenericName
       : t.waiting;
 
-  const channelSubtitle = status.connectedPhone?.connected
-    ? `${selectedDeviceLabel} · ${activeInterfaceText} · ${
-        status.connectedPhone.encrypted ? t.encrypted : t.unencrypted
-      }`
-    : status.running
-      ? t.waitingPhone(Number.isFinite(parsedPort) ? String(parsedPort) : "-")
-      : t.startToAcceptPhone;
+  const channelSubtitle = `${selectedDeviceLabel} · ${activeInterfaceText}`;
+
+  const onAirButtonClass = !status.running
+    ? "on-air-btn"
+    : status.muted
+      ? "on-air-btn is-muted"
+      : "on-air-btn is-live";
+
+  const onAirButtonLabel = !status.running
+    ? t.startReceiver
+    : status.muted
+      ? t.mutedChip
+      : isLiveConnected
+        ? t.onAir
+        : t.stopReceiver;
 
   return (
     <div className="studio-shell">
@@ -945,7 +953,6 @@ function App() {
           <span className={`status-led ${topbarLedClass}`} />
           <h1>micOwireless</h1>
           <span className="mono-badge">{t.studioBadge}</span>
-          {appVersion ? <span className="mono-badge">v{appVersion}</span> : null}
           {isStoreBuild ? <span className="mono-badge badge-ok">{t.storeBadge}</span> : null}
           {isPortable ? <span className="mono-badge badge-warn">{t.portableBadge}</span> : null}
         </div>
@@ -959,39 +966,42 @@ function App() {
       </header>
 
       <div className="studio-body">
-        {/* Left Studio Icon Rail */}
+        {/* Left Icon-Only Studio Rail */}
         <nav className="studio-rail" role="tablist" aria-label="Navigation">
           <button
             type="button"
             role="tab"
             aria-selected={activeTab === "home"}
+            aria-label={t.tabHome}
+            title={t.tabHome}
             className={`rail-btn ${activeTab === "home" ? "active" : ""}`}
             onClick={() => setActiveTab("home")}
           >
             <MicIcon size={18} />
-            <span>{t.tabHome}</span>
           </button>
 
           <button
             type="button"
             role="tab"
             aria-selected={activeTab === "pair"}
+            aria-label={t.tabPair}
+            title={t.tabPair}
             className={`rail-btn ${activeTab === "pair" ? "active" : ""}`}
             onClick={() => setActiveTab("pair")}
           >
             <QrIcon size={18} />
-            <span>{t.tabPair}</span>
           </button>
 
           <button
             type="button"
             role="tab"
             aria-selected={activeTab === "diagnostics"}
+            aria-label={t.tabDiagnostics}
+            title={t.tabDiagnostics}
             className={`rail-btn ${activeTab === "diagnostics" ? "active" : ""}`}
             onClick={() => setActiveTab("diagnostics")}
           >
             <ShieldIcon size={18} />
-            <span>{t.tabDiagnostics}</span>
             {diagnosticsHasAlert ? <span className="rail-dot" /> : null}
           </button>
 
@@ -999,11 +1009,12 @@ function App() {
             type="button"
             role="tab"
             aria-selected={activeTab === "settings"}
+            aria-label={t.tabSettings}
+            title={t.tabSettings}
             className={`rail-btn rail-bottom ${activeTab === "settings" ? "active" : ""}`}
             onClick={() => setActiveTab("settings")}
           >
             <GearIcon size={18} />
-            <span>{t.tabSettings}</span>
             {settingsHasAlert ? <span className="rail-dot" /> : null}
           </button>
         </nav>
@@ -1012,291 +1023,281 @@ function App() {
         <main className="studio-main">
           <div className="studio-stage">
             {!isStoreBuild && availableUpdate ? (
-              <section className="studio-card card-update">
-                <div className="alert-banner-row">
-                  <div>
-                    <strong>{t.updateAvailableTitle(availableUpdate.version)}</strong>
-                    <p>
-                      {availableUpdate.body
-                        ? availableUpdate.body.slice(0, 180)
-                        : t.updateAvailableBodyFallback(availableUpdate.version)}
-                    </p>
-                  </div>
-                  <div className="alert-banner-actions">
-                    <button
-                      className="primary compact-btn"
-                      type="button"
-                      onClick={() => void handleInstallUpdate()}
-                      disabled={installingUpdate}
-                    >
-                      {installingUpdate
-                        ? updateProgress !== null
-                          ? t.updatingPercent(updateProgress)
-                          : t.updatingGeneric
-                        : isPortable
-                          ? t.openReleasePage
-                          : t.installUpdate}
-                    </button>
-                    <button
-                      type="button"
-                      className="compact-btn"
-                      onClick={() => {
-                        setAvailableUpdate(null);
-                        setUpdateMessage(null);
-                        setUpdateProgress(null);
-                      }}
-                      disabled={installingUpdate}
-                    >
-                      {t.later}
-                    </button>
-                  </div>
+              <div className="studio-strip is-update">
+                <div className="studio-strip-text">
+                  <strong>{t.updateAvailableTitle(availableUpdate.version)}</strong>
+                  {updateProgress !== null ? ` · ${updateProgress}%` : ""}
                 </div>
-                {updateProgress !== null ? (
-                  <div className="progress-bar" aria-label="Download progress">
-                    <div className="progress-fill" style={{ width: `${updateProgress}%` }} />
-                  </div>
-                ) : null}
-              </section>
+                <div className="studio-strip-actions">
+                  <button
+                    className="primary compact-btn"
+                    type="button"
+                    onClick={() => void handleInstallUpdate()}
+                    disabled={installingUpdate}
+                  >
+                    {installingUpdate
+                      ? updateProgress !== null
+                        ? t.updatingPercent(updateProgress)
+                        : t.updatingGeneric
+                      : isPortable
+                        ? t.openReleasePage
+                        : t.installUpdate}
+                  </button>
+                  <button
+                    type="button"
+                    className="compact-btn"
+                    onClick={() => {
+                      setAvailableUpdate(null);
+                      setUpdateMessage(null);
+                      setUpdateProgress(null);
+                    }}
+                    disabled={installingUpdate}
+                  >
+                    {t.later}
+                  </button>
+                </div>
+              </div>
             ) : null}
 
-            {/* HOME: STUDIO CHANNEL STRIP */}
+            {/* HOME: STUDIO CHANNEL CONSOLE (Option 1 Mockup) */}
             {activeTab === "home" ? (
               <>
                 {virtualAudio !== null &&
                 (!virtualAudio.hasVirtualDevice || virtualAudio.defaultIsVirtual || vbCableDefaultWarn) ? (
-                  <section className="studio-card card-alert">
-                    <div className="alert-banner-row">
-                      <div>
-                        <strong>
-                          {virtualAudio.defaultIsVirtual || vbCableDefaultWarn
-                            ? t.virtualMicDefaultWarn
-                            : t.virtualMicTitle}
-                        </strong>
-                        <p>
-                          {virtualAudio.defaultIsVirtual || vbCableDefaultWarn
-                            ? t.virtualMicDefaultSwitchWarn(virtualAudio.defaultOutputDevice ?? "")
-                            : t.virtualMicBodyMissing}
-                        </p>
-                      </div>
-                      <div className="alert-banner-actions">
-                        {virtualAudio.defaultIsVirtual || vbCableDefaultWarn ? (
-                          <button
-                            type="button"
-                            className="compact-btn primary"
-                            onClick={() => void handleOpenSoundSettings()}
-                          >
-                            {t.openSoundSettings}
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            className="compact-btn primary"
-                            onClick={() => void handleInstallVbCable()}
-                            disabled={installingVbCable}
-                          >
-                            {isStoreBuild
-                              ? t.openVbCablePage
-                              : installingVbCable
-                                ? t.installingVbCable
-                                : t.installVbCable}
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  </section>
-                ) : null}
-
-                {diagnosticsHasAlert ? (
-                  <section className="studio-card card-alert">
-                    <div className="alert-banner-row">
-                      <div>
-                        <strong>
-                          {t.firewallTitle}:{" "}
-                          {firewallStatus?.status === "blocked" ? t.fwBlocked : t.fwNeedsRule}
-                        </strong>
-                        <p>
-                          {firewallStatus
-                            ? t.fwSummaryByReason(
-                                firewallStatus.reasonCode,
-                                firewallStatus.networkCategory,
-                                firewallStatus.audioPort,
-                                firewallStatus.discoveryPort,
-                              )
-                            : t.fwCheckingSummary}
-                        </p>
-                      </div>
-                      <div className="alert-banner-actions">
+                  <div className="studio-strip">
+                    <span className="studio-strip-text">
+                      <strong>
+                        {virtualAudio.defaultIsVirtual || vbCableDefaultWarn
+                          ? t.virtualMicDefaultWarn
+                          : t.virtualMicMissing}
+                      </strong>
+                      {" · "}
+                      {virtualAudio.defaultIsVirtual || vbCableDefaultWarn
+                        ? virtualAudio.defaultOutputDevice ?? ""
+                        : t.virtualMicTitle}
+                    </span>
+                    <div className="studio-strip-actions">
+                      {virtualAudio.defaultIsVirtual || vbCableDefaultWarn ? (
                         <button
                           type="button"
                           className="compact-btn primary"
-                          onClick={() => void handleConfigureFirewall()}
-                          disabled={configuringFirewall}
+                          onClick={() => void handleOpenSoundSettings()}
                         >
-                          {configuringFirewall ? t.fwWaitingUac : t.fwAllowAdmin}
+                          {t.openSoundSettings}
                         </button>
-                      </div>
+                      ) : (
+                        <button
+                          type="button"
+                          className="compact-btn primary"
+                          onClick={() => void handleInstallVbCable()}
+                          disabled={installingVbCable}
+                        >
+                          {isStoreBuild
+                            ? t.openVbCablePage
+                            : installingVbCable
+                              ? t.installingVbCable
+                              : t.installVbCable}
+                        </button>
+                      )}
                     </div>
-                  </section>
+                  </div>
                 ) : null}
 
-                <section className="studio-card">
-                  <div className="channel-header">
-                    <div>
-                      <div className="mono-label">{t.channelLabel}</div>
-                      <h2 className="channel-title">{channelHeadline}</h2>
-                      <p className="channel-sub">{channelSubtitle}</p>
-                    </div>
-                    <div className="channel-actions">
+                {diagnosticsHasAlert ? (
+                  <div className="studio-strip">
+                    <span className="studio-strip-text">
+                      <strong>
+                        {t.firewallTitle}:{" "}
+                        {firewallStatus?.status === "blocked" ? t.fwBlocked : t.fwNeedsRule}
+                      </strong>
+                      {" · "}UDP {Number.isFinite(parsedPort) ? parsedPort : "-"}/
+                      {Number.isFinite(discoveryPort) ? discoveryPort : "-"}
+                    </span>
+                    <div className="studio-strip-actions">
                       <button
                         type="button"
-                        className={`on-air-btn ${status.running ? "is-live" : "primary"}`}
-                        onClick={() => void handleToggleReceiver()}
+                        className="compact-btn primary"
+                        onClick={() => void handleConfigureFirewall()}
+                        disabled={configuringFirewall}
                       >
-                        <MicIcon size={16} />
-                        <span>
-                          {status.running
-                            ? isLiveConnected
-                              ? t.onAir
-                              : t.stopReceiver
-                            : t.startReceiver}
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        className={`mute-btn ${status.muted ? "is-muted" : ""}`}
-                        onClick={() => void handleToggleMute()}
-                        disabled={!status.running}
-                        title={status.muted ? t.unmute : t.mute}
-                      >
-                        {status.muted ? <MicOffIcon size={16} /> : <MicIcon size={16} />}
-                        <span>{status.muted ? t.unmute : t.mute}</span>
+                        {configuringFirewall ? t.fwWaitingUac : t.fwAllowAdmin}
                       </button>
                     </div>
                   </div>
+                ) : null}
 
-                  {/* Segmented 24-LED VU Meter + Gain Fader */}
-                  <div className="led-meter-rack">
-                    <div className="meter-top-row">
-                      <span className="mono-label">{t.inputLevelCode}</span>
-                      <span className="db-readout">{dbText}</span>
-                    </div>
-                    <div className="led-row" aria-label={t.micLevelLabel}>
-                      {Array.from({ length: LED_SEGMENTS }, (_, idx) => {
-                        const lit = idx < litLedCount;
-                        const zone = idx < 16 ? "lit-green" : idx < 21 ? "lit-amber" : "lit-red";
-                        return <div key={idx} className={`led-seg ${lit ? zone : ""}`} />;
-                      })}
-                    </div>
-                    <div className="led-scale">
-                      <span>-48</span>
-                      <span>-24</span>
-                      <span>-12</span>
-                      <span>-6</span>
-                      <span>0 dB</span>
-                    </div>
+                {/* Row 1: Unboxed Channel Header directly on canvas */}
+                <header className="channel-header-unboxed">
+                  <div className="channel-meta">
+                    <div className="mono-label">{t.channelLabel}</div>
+                    <h2 className="channel-title">{channelHeadline}</h2>
+                    <p className="channel-sub" title={channelSubtitle}>
+                      {channelSubtitle}
+                    </p>
+                  </div>
+                  <div className="channel-actions">
+                    <button
+                      type="button"
+                      className={onAirButtonClass}
+                      onClick={() => void handleToggleReceiver()}
+                      title={status.running ? t.stopReceiver : t.startReceiver}
+                    >
+                      {status.running && status.muted ? (
+                        <MicOffIcon size={16} />
+                      ) : (
+                        <MicIcon size={16} />
+                      )}
+                      <span>{onAirButtonLabel}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`mute-icon-btn ${status.muted ? "is-muted" : ""}`}
+                      onClick={() => void handleToggleMute()}
+                      disabled={!status.running}
+                      title={status.muted ? t.unmute : t.mute}
+                      aria-label={status.muted ? t.unmute : t.mute}
+                    >
+                      {status.muted ? <MicOffIcon size={16} /> : <MicIcon size={16} />}
+                    </button>
+                  </div>
+                </header>
 
-                    <div className="gain-row">
-                      <span className="mono-label">{t.gainCode}</span>
-                      <input
-                        id="gain-slider"
-                        type="range"
-                        min={0}
-                        max={200}
-                        step={5}
-                        value={gainPercent}
-                        onChange={(event) => handleGainChange(Number(event.currentTarget.value))}
-                        aria-label={t.gainLabel}
-                      />
-                      <span className="gain-val">{gainPercent}%</span>
-                      <button
-                        type="button"
-                        className="compact-btn"
-                        onClick={() => handleGainChange(100)}
-                        disabled={gainPercent === 100}
-                      >
-                        100%
-                      </button>
-                    </div>
+                {/* Row 2: Single Studio LED VU Meter & Gain Rack Card */}
+                <section className="studio-meter-card">
+                  <div className="meter-top-row">
+                    <span className="mono-label">{t.inputLevelCode}</span>
+                    <span className="db-readout">{dbText}</span>
+                  </div>
+                  <div className="led-row" aria-label={t.micLevelLabel}>
+                    {Array.from({ length: LED_SEGMENTS }, (_, idx) => {
+                      const lit = idx < litLedCount;
+                      const zone = idx < 13 ? "lit-green" : idx < 17 ? "lit-amber" : "lit-red";
+                      return <div key={idx} className={`led-seg ${lit ? zone : ""}`} />;
+                    })}
+                  </div>
+                  <div className="led-scale">
+                    <span>-48</span>
+                    <span>-24</span>
+                    <span>-12</span>
+                    <span>-6</span>
+                    <span>0 dB</span>
+                  </div>
+
+                  <div className="gain-row">
+                    <span className="mono-label">{t.gainCode}</span>
+                    <input
+                      id="gain-slider"
+                      className="gain-slider"
+                      type="range"
+                      min={0}
+                      max={200}
+                      step={5}
+                      value={gainPercent}
+                      style={{ "--gain-pct": `${gainPercent / 2}%` } as CSSProperties}
+                      onChange={(event) => handleGainChange(Number(event.currentTarget.value))}
+                      aria-label={t.gainLabel}
+                    />
+                    <button
+                      type="button"
+                      className="gain-val-btn"
+                      onClick={() => handleGainChange(100)}
+                      disabled={gainPercent === 100}
+                      title="100%"
+                    >
+                      {gainPercent}%
+                    </button>
                   </div>
 
                   {status.lastError ? <p className="error">{status.lastError}</p> : null}
                   {error ? <p className="error">{error}</p> : null}
                 </section>
 
-                {/* 2-Column Studio Routing Bar */}
+                {/* Row 3: 2-Column Compact Routing Grid */}
                 <section className="routing-grid">
-                  <div className="routing-card">
-                    <span className="mono-label">{t.virtualOutputCode}</span>
-                    <div className="select-row">
-                      <select
-                        id="device-select"
-                        value={selectedDevice}
-                        onChange={(event) => setSelectedDevice(event.currentTarget.value)}
-                        disabled={status.running}
-                        aria-label={t.outputDeviceLabel}
-                      >
-                        {outputDevices.length === 0 ? (
-                          <option value="">{t.defaultSystemOutput}</option>
-                        ) : (
-                          outputDevices.map((device) => (
-                            <option key={device} value={device}>
-                              {device}
-                            </option>
-                          ))
-                        )}
-                      </select>
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        onClick={() => void refreshDevices(true)}
-                        disabled={refreshingDevices || status.running}
-                        title={t.refreshDevices}
-                        aria-label={t.refreshDevices}
-                      >
-                        <RefreshIcon />
-                      </button>
-                    </div>
-                    {outputDevices.length > 0 && !selectedIsVirtual ? (
-                      <div className="inline-warning">
-                        <strong>{t.speakerWarnTitle}:</strong> {t.speakerWarnBody}
+                  <div
+                    className="routing-card"
+                    title={
+                      outputDevices.length > 0 && !selectedIsVirtual
+                        ? `${t.speakerWarnTitle}: ${t.speakerWarnBody}`
+                        : selectedDeviceLabel
+                    }
+                  >
+                    <div className="routing-card-top">
+                      <span className="mono-label">{t.virtualOutputCode}</span>
+                      <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                        {outputDevices.length > 0 && !selectedIsVirtual ? (
+                          <span
+                            className="routing-warn-dot"
+                            title={`${t.speakerWarnTitle}: ${t.speakerWarnBody}`}
+                          />
+                        ) : null}
+                        <button
+                          type="button"
+                          className="routing-refresh-btn"
+                          onClick={() => void refreshDevices(true)}
+                          disabled={refreshingDevices || status.running}
+                          title={t.refreshDevices}
+                          aria-label={t.refreshDevices}
+                        >
+                          <RefreshIcon size={13} />
+                        </button>
                       </div>
-                    ) : null}
+                    </div>
+                    <select
+                      id="device-select"
+                      className="routing-select"
+                      value={selectedDevice}
+                      onChange={(event) => setSelectedDevice(event.currentTarget.value)}
+                      disabled={status.running}
+                      aria-label={t.outputDeviceLabel}
+                    >
+                      {outputDevices.length === 0 ? (
+                        <option value="">{t.defaultSystemOutput}</option>
+                      ) : (
+                        outputDevices.map((device) => (
+                          <option key={device} value={device}>
+                            {device}
+                          </option>
+                        ))
+                      )}
+                    </select>
                   </div>
 
-                  <div className="routing-card">
-                    <span className="mono-label">{t.networkInterfaceCode}</span>
-                    <div className="select-row">
-                      <select
-                        id="interface-select"
-                        value={selectedInterface}
-                        onChange={(event) => setSelectedInterface(event.currentTarget.value)}
-                        disabled={status.running}
-                        aria-label={t.networkInterfaceLabel}
-                      >
-                        <option value="">{t.networkInterfaceAuto}</option>
-                        {networkInterfaces.map((iface) => (
-                          <option key={`${iface.name}-${iface.ip}`} value={iface.name}>
-                            {iface.name} [{iface.ip}]
-                          </option>
-                        ))}
-                        {selectedInterface && !selectedInterfaceInfo ? (
-                          <option value={selectedInterface}>
-                            {t.networkInterfaceOffline(selectedInterface)}
-                          </option>
-                        ) : null}
-                      </select>
+                  <div className="routing-card" title={t.networkInterfaceHint}>
+                    <div className="routing-card-top">
+                      <span className="mono-label">{t.networkInterfaceCode}</span>
                       <button
                         type="button"
-                        className="icon-btn"
+                        className="routing-refresh-btn"
                         onClick={() => void refreshInterfaces(true)}
                         disabled={refreshingInterfaces || status.running}
                         title={t.refreshInterfaces}
                         aria-label={t.refreshInterfaces}
                       >
-                        <RefreshIcon />
+                        <RefreshIcon size={13} />
                       </button>
                     </div>
-                    <small>{t.networkInterfaceHint}</small>
+                    <select
+                      id="interface-select"
+                      className="routing-select"
+                      value={selectedInterface}
+                      onChange={(event) => setSelectedInterface(event.currentTarget.value)}
+                      disabled={status.running}
+                      aria-label={t.networkInterfaceLabel}
+                      title={t.networkInterfaceHint}
+                    >
+                      <option value="">{t.networkInterfaceAuto}</option>
+                      {networkInterfaces.map((iface) => (
+                        <option key={`${iface.name}-${iface.ip}`} value={iface.name}>
+                          {iface.name} [{iface.ip}]
+                        </option>
+                      ))}
+                      {selectedInterface && !selectedInterfaceInfo ? (
+                        <option value={selectedInterface}>
+                          {t.networkInterfaceOffline(selectedInterface)}
+                        </option>
+                      ) : null}
+                    </select>
                   </div>
                 </section>
               </>

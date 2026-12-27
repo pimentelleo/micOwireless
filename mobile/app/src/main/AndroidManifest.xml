@@ -52,15 +52,6 @@
         </service>
 
         <activity
-            android:name=".TileStartActivity"
-            android:excludeFromRecents="true"
-            android:exported="false"
-            android:launchMode="singleInstance"
-            android:noHistory="true"
-            android:taskAffinity=""
-            android:theme="@style/Theme.MicOWireless.Translucent" />
-
-        <activity
             android:name=".QrScanActivity"
             android:exported="false"
             android:screenOrientation="portrait"

@@ -1,127 +1,159 @@
 <?xml version="1.0" encoding="utf-8"?>
-<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/rootLayout"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@drawable/bg_gradient_backdrop">
+    android:background="@color/studio_bg"
+    android:orientation="vertical">
 
+    <!-- Minimal Studio Top Bar (Option 1 Mockup) -->
+    <FrameLayout
+        android:id="@+id/topBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:paddingStart="20dp"
+        android:paddingTop="12dp"
+        android:paddingEnd="20dp"
+        android:paddingBottom="10dp">
+
+        <LinearLayout
+            android:id="@+id/homeHeader"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/header_title"
+                android:textColor="@color/text_primary"
+                android:textSize="17sp"
+                android:textStyle="bold" />
+
+            <View
+                android:layout_width="0dp"
+                android:layout_height="1dp"
+                android:layout_weight="1" />
+
+            <com.google.android.material.chip.Chip
+                android:id="@+id/chipLiveState"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:clickable="false"
+                android:text="@string/chip_idle"
+                android:textSize="11sp"
+                android:textStyle="bold"
+                app:chipCornerRadius="13dp"
+                app:chipEndPadding="10dp"
+                app:chipMinHeight="26dp"
+                app:chipStartPadding="10dp"
+                app:chipStrokeWidth="0dp"
+                app:ensureMinTouchTargetSize="false" />
+
+            <ImageButton
+                android:id="@+id/btnOpenSettings"
+                android:layout_width="34dp"
+                android:layout_height="34dp"
+                android:layout_marginStart="8dp"
+                android:background="@drawable/bg_studio_icon_btn"
+                android:contentDescription="@string/cd_open_settings"
+                android:padding="7dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_settings"
+                app:tint="@color/text_secondary" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/settingsHeader"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:visibility="gone">
+
+            <ImageButton
+                android:id="@+id/btnBackHome"
+                android:layout_width="34dp"
+                android:layout_height="34dp"
+                android:background="@drawable/bg_studio_icon_btn"
+                android:contentDescription="@string/cd_back_home"
+                android:padding="7dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_arrow_back"
+                app:tint="@color/text_primary" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="12dp"
+                android:text="@string/tab_advanced"
+                android:textColor="@color/text_primary"
+                android:textSize="17sp"
+                android:textStyle="bold" />
+
+            <View
+                android:layout_width="0dp"
+                android:layout_height="1dp"
+                android:layout_weight="1" />
+
+            <com.google.android.material.chip.Chip
+                android:id="@+id/chipAppVersion"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:clickable="false"
+                android:fontFamily="monospace"
+                android:text="v0.0.0"
+                android:textColor="@color/text_secondary"
+                android:textSize="10sp"
+                app:chipBackgroundColor="@color/studio_surface2"
+                app:chipCornerRadius="8dp"
+                app:chipMinHeight="24dp"
+                app:chipStrokeColor="@color/studio_border"
+                app:chipStrokeWidth="1dp"
+                app:ensureMinTouchTargetSize="false" />
+        </LinearLayout>
+    </FrameLayout>
+
+    <!-- Scrollable Center -->
     <androidx.core.widget.NestedScrollView
         android:id="@+id/mainScroll"
         android:layout_width="match_parent"
-        android:layout_height="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
         android:clipToPadding="false"
-        android:fillViewport="true"
-        android:padding="16dp">
+        android:fillViewport="true">
 
-        <LinearLayout
+        <FrameLayout
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:orientation="vertical"
-            android:paddingBottom="24dp">
+            android:layout_height="wrap_content">
 
-            <!-- Slim Studio Top Bar -->
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:gravity="center_vertical"
-                android:orientation="horizontal"
-                android:paddingVertical="4dp">
-
-                <View
-                    android:id="@+id/viewStatusDot"
-                    android:layout_width="10dp"
-                    android:layout_height="10dp"
-                    android:layout_marginEnd="10dp" />
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="@string/header_title"
-                    android:textColor="@color/text_primary"
-                    android:textSize="20sp"
-                    android:textStyle="bold" />
-
-                <com.google.android.material.chip.Chip
-                    android:id="@+id/chipAppVersion"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="8dp"
-                    android:clickable="false"
-                    android:fontFamily="monospace"
-                    android:text="v0.0.0"
-                    android:textColor="@color/text_secondary"
-                    android:textSize="10sp"
-                    app:chipBackgroundColor="@color/studio_surface2"
-                    app:chipMinHeight="24dp"
-                    app:chipStrokeColor="@color/studio_border"
-                    app:chipStrokeWidth="1dp" />
-
-                <View
-                    android:layout_width="0dp"
-                    android:layout_height="1dp"
-                    android:layout_weight="1" />
-
-                <com.google.android.material.chip.Chip
-                    android:id="@+id/chipLiveState"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:clickable="false"
-                    android:fontFamily="monospace"
-                    android:text="@string/chip_idle"
-                    android:textSize="11sp"
-                    app:chipMinHeight="28dp"
-                    app:chipStrokeWidth="0dp" />
-            </LinearLayout>
-
-            <!-- Studio / Settings Tabs -->
-            <com.google.android.material.chip.ChipGroup
-                android:id="@+id/chipGroupTabs"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                app:chipSpacingHorizontal="8dp"
-                app:selectionRequired="true"
-                app:singleSelection="true">
-
-                <com.google.android.material.chip.Chip
-                    android:id="@+id/chipTabHome"
-                    style="@style/Widget.Material3.Chip.Filter"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:checked="true"
-                    android:text="@string/tab_home" />
-
-                <com.google.android.material.chip.Chip
-                    android:id="@+id/chipTabAdvanced"
-                    style="@style/Widget.Material3.Chip.Filter"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="@string/tab_advanced" />
-            </com.google.android.material.chip.ChipGroup>
-
-            <!-- STUDIO HOME TAB -->
+            <!-- STUDIO HOME (Unboxed canvas matching Option 1 Mockup) -->
             <LinearLayout
                 android:id="@+id/containerHome"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:orientation="vertical">
+                android:orientation="vertical"
+                android:paddingBottom="16dp">
 
-                <!-- Hero Studio Channel Card -->
+                <!-- Hero Mic Stage directly on canvas -->
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
-                    android:background="@drawable/bg_glass_card"
                     android:gravity="center_horizontal"
                     android:orientation="vertical"
-                    android:padding="18dp">
+                    android:paddingStart="20dp"
+                    android:paddingTop="18dp"
+                    android:paddingEnd="20dp"
+                    android:paddingBottom="20dp">
 
                     <com.google.android.material.button.MaterialButton
                         android:id="@+id/btnToggleStream"
                         android:layout_width="96dp"
                         android:layout_height="96dp"
-                        android:layout_marginTop="6dp"
                         android:contentDescription="@string/action_start_streaming"
+                        android:elevation="6dp"
                         android:insetLeft="0dp"
                         android:insetTop="0dp"
                         android:insetRight="0dp"
@@ -131,77 +163,318 @@
                         app:icon="@drawable/ic_stat_mic"
                         app:iconGravity="textStart"
                         app:iconPadding="0dp"
-                        app:iconSize="36dp" />
+                        app:iconSize="34dp" />
 
                     <TextView
                         android:id="@+id/tvHeroTarget"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="12dp"
+                        android:layout_marginTop="14dp"
+                        android:ellipsize="end"
+                        android:maxLines="1"
                         android:text="@string/header_title"
                         android:textColor="@color/text_primary"
-                        android:textSize="18sp"
+                        android:textSize="16sp"
                         android:textStyle="bold" />
 
                     <TextView
                         android:id="@+id/tvStatusMessage"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="4dp"
-                        android:fontFamily="monospace"
+                        android:layout_marginTop="3dp"
                         android:gravity="center"
                         android:text="@string/tap_to_start"
                         android:textColor="@color/text_secondary"
                         android:textSize="12sp" />
 
-                    <!-- Inset Segmented LED VU Meter Rack -->
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnToggleMute"
+                        style="@style/Widget.Material3.Button.OutlinedButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="36dp"
+                        android:layout_marginTop="12dp"
+                        android:insetTop="0dp"
+                        android:insetBottom="0dp"
+                        android:minHeight="36dp"
+                        android:paddingStart="16dp"
+                        android:paddingEnd="16dp"
+                        android:text="@string/action_mute"
+                        android:textSize="12sp"
+                        android:visibility="gone"
+                        app:cornerRadius="18dp"
+                        app:icon="@drawable/ic_mic_off"
+                        app:iconPadding="6dp"
+                        app:iconSize="15dp" />
+
+                    <!-- Bare 20-LED VU Meter directly on canvas -->
+                    <dev.micowireless.micowireless_mobile.LedVuMeterView
+                        android:id="@+id/ledVuMeter"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="18dp" />
+
+                    <TextView
+                        android:id="@+id/tvPausedCall"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:gravity="center"
+                        android:text="@string/status_paused_call"
+                        android:textColor="@color/warn_text"
+                        android:textSize="12sp"
+                        android:textStyle="bold"
+                        android:visibility="gone" />
+
+                    <TextView
+                        android:id="@+id/tvDesktopUnreachable"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:gravity="center"
+                        android:text="@string/warn_desktop_unreachable"
+                        android:textColor="@color/warn_text"
+                        android:textSize="12sp"
+                        android:textStyle="bold"
+                        android:visibility="gone" />
+
+                    <TextView
+                        android:id="@+id/tvErrorMessage"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:gravity="center"
+                        android:textColor="@color/error_text"
+                        android:textSize="12sp"
+                        android:textStyle="bold"
+                        android:visibility="gone" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnBatteryOptimization"
+                        style="@style/Widget.Material3.Button.OutlinedButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:text="@string/action_battery_unrestricted"
+                        android:textSize="12sp"
+                        android:visibility="gone" />
+                </LinearLayout>
+
+                <!-- Paired Computers Section (Unboxed header + individual cards) -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:paddingStart="16dp"
+                    android:paddingEnd="16dp">
+
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="16dp"
-                        android:background="@drawable/bg_studio_inset"
-                        android:orientation="vertical"
-                        android:padding="12dp">
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:paddingStart="4dp"
+                        android:paddingEnd="2dp">
 
-                        <LinearLayout
-                            android:layout_width="match_parent"
+                        <TextView
+                            android:layout_width="0dp"
                             android:layout_height="wrap_content"
-                            android:gravity="center_vertical"
-                            android:orientation="horizontal">
+                            android:layout_weight="1"
+                            android:text="@string/section_paired_computers"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
 
-                            <TextView
-                                android:layout_width="0dp"
-                                android:layout_height="wrap_content"
-                                android:layout_weight="1"
-                                android:fontFamily="monospace"
-                                android:text="@string/label_input_level_code"
-                                android:textColor="@color/text_secondary"
-                                android:textSize="11sp"
-                                android:textStyle="bold" />
+                        <ProgressBar
+                            android:id="@+id/progressDiscover"
+                            android:layout_width="16dp"
+                            android:layout_height="16dp"
+                            android:layout_marginEnd="6dp"
+                            android:visibility="gone" />
 
-                            <TextView
-                                android:id="@+id/tvMicLevelValue"
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:fontFamily="monospace"
-                                android:text="-∞ dB"
-                                android:textColor="@color/text_primary"
-                                android:textSize="12sp"
-                                android:textStyle="bold" />
-                        </LinearLayout>
-
-                        <dev.micowireless.micowireless_mobile.LedVuMeterView
-                            android:id="@+id/ledVuMeter"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="8dp" />
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnScanQr"
+                            style="@style/Widget.Material3.Button.TextButton"
+                            android:layout_width="wrap_content"
+                            android:layout_height="32dp"
+                            android:insetTop="0dp"
+                            android:insetBottom="0dp"
+                            android:minWidth="0dp"
+                            android:minHeight="32dp"
+                            android:paddingStart="8dp"
+                            android:paddingEnd="6dp"
+                            android:text="@string/action_pair_qr"
+                            android:textColor="@color/brand_primary"
+                            android:textSize="12sp"
+                            android:textStyle="bold"
+                            app:icon="@drawable/ic_qr_code"
+                            app:iconPadding="5dp"
+                            app:iconSize="14dp"
+                            app:iconTint="@color/brand_primary" />
                     </LinearLayout>
 
-                    <!-- Mic Selector + Mute Row -->
+                    <TextView
+                        android:id="@+id/tvManualModeBanner"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="4dp"
+                        android:layout_marginTop="6dp"
+                        android:layout_marginEnd="4dp"
+                        android:text="@string/hint_manual_mode_active"
+                        android:textColor="@color/warn_text"
+                        android:textSize="12sp"
+                        android:textStyle="bold"
+                        android:visibility="gone" />
+
+                    <TextView
+                        android:id="@+id/tvNoPairedComputers"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:background="@drawable/bg_glass_card"
+                        android:padding="16dp"
+                        android:text="@string/empty_paired_computers"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="12sp" />
+
+                    <LinearLayout
+                        android:id="@+id/containerPairedComputers"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:orientation="vertical" />
+                </LinearLayout>
+            </LinearLayout>
+
+            <!-- SETTINGS / ADVANCED -->
+            <LinearLayout
+                android:id="@+id/containerAdvanced"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:paddingStart="16dp"
+                android:paddingTop="4dp"
+                android:paddingEnd="16dp"
+                android:paddingBottom="24dp"
+                android:visibility="gone">
+
+                <!-- 1. Appearance & Language Card -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/bg_glass_card"
+                    android:orientation="vertical"
+                    android:padding="18dp">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/section_appearance"
+                        android:textColor="@color/text_primary"
+                        android:textSize="15sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:text="@string/label_theme"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="12sp"
+                        android:textStyle="bold" />
+
+                    <com.google.android.material.chip.ChipGroup
+                        android:id="@+id/chipGroupTheme"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        app:chipSpacingHorizontal="6dp"
+                        app:selectionRequired="true"
+                        app:singleSelection="true">
+
+                        <com.google.android.material.chip.Chip
+                            android:id="@+id/chipThemeAuto"
+                            style="@style/Widget.MicOWireless.Chip.Studio"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/theme_auto" />
+
+                        <com.google.android.material.chip.Chip
+                            android:id="@+id/chipThemeLight"
+                            style="@style/Widget.MicOWireless.Chip.Studio"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/theme_light" />
+
+                        <com.google.android.material.chip.Chip
+                            android:id="@+id/chipThemeDark"
+                            style="@style/Widget.MicOWireless.Chip.Studio"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/theme_dark" />
+                    </com.google.android.material.chip.ChipGroup>
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:text="@string/label_language"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="12sp"
+                        android:textStyle="bold" />
+
+                    <com.google.android.material.chip.ChipGroup
+                        android:id="@+id/chipGroupLanguage"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        app:chipSpacingHorizontal="6dp"
+                        app:selectionRequired="true"
+                        app:singleSelection="true">
+
+                        <com.google.android.material.chip.Chip
+                            android:id="@+id/chipLangAuto"
+                            style="@style/Widget.MicOWireless.Chip.Studio"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/lang_auto" />
+
+                        <com.google.android.material.chip.Chip
+                            android:id="@+id/chipLangPtBr"
+                            style="@style/Widget.MicOWireless.Chip.Studio"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/lang_pt_br" />
+
+                        <com.google.android.material.chip.Chip
+                            android:id="@+id/chipLangEn"
+                            style="@style/Widget.MicOWireless.Chip.Studio"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/lang_en" />
+                    </com.google.android.material.chip.ChipGroup>
+                </LinearLayout>
+
+                <!-- 2. Microphone Input Card -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:background="@drawable/bg_glass_card"
+                    android:orientation="vertical"
+                    android:padding="18dp">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/label_microphone"
+                        android:textColor="@color/text_primary"
+                        android:textSize="15sp"
+                        android:textStyle="bold" />
+
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="14dp"
+                        android:layout_marginTop="10dp"
                         android:gravity="center_vertical"
                         android:orientation="horizontal">
 
@@ -231,245 +504,13 @@
                             android:layout_marginStart="8dp"
                             android:minWidth="48dp"
                             android:text="@string/action_refresh_mics"
-                            android:textSize="12sp" />
-                    </LinearLayout>
-
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnToggleMute"
-                        style="@style/Widget.Material3.Button.TonalButton"
-                        android:layout_width="match_parent"
-                        android:layout_height="46dp"
-                        android:layout_marginTop="10dp"
-                        android:enabled="false"
-                        android:text="@string/action_mute"
-                        app:cornerRadius="12dp" />
-
-                    <TextView
-                        android:id="@+id/tvPausedCall"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="10dp"
-                        android:text="@string/status_paused_call"
-                        android:textColor="@color/warn_text"
-                        android:textSize="13sp"
-                        android:textStyle="bold"
-                        android:visibility="gone" />
-
-                    <TextView
-                        android:id="@+id/tvDesktopUnreachable"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:text="@string/warn_desktop_unreachable"
-                        android:textColor="@color/warn_text"
-                        android:textSize="13sp"
-                        android:textStyle="bold"
-                        android:visibility="gone" />
-
-                    <TextView
-                        android:id="@+id/tvErrorMessage"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:textColor="@color/error_text"
-                        android:textSize="13sp"
-                        android:textStyle="bold"
-                        android:visibility="gone" />
-
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnBatteryOptimization"
-                        style="@style/Widget.Material3.Button.OutlinedButton"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="10dp"
-                        android:text="@string/action_battery_unrestricted"
-                        android:visibility="gone" />
-                </LinearLayout>
-
-                <!-- Paired Computers Card (WhatsApp-style) -->
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
-                    android:background="@drawable/bg_glass_card"
-                    android:orientation="vertical"
-                    android:padding="18dp">
-
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:gravity="center_vertical"
-                        android:orientation="horizontal">
-
-                        <TextView
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            android:text="@string/section_paired_computers"
                             android:textColor="@color/text_primary"
-                            android:textSize="16sp"
-                            android:textStyle="bold" />
-
-                        <ProgressBar
-                            android:id="@+id/progressDiscover"
-                            android:layout_width="18dp"
-                            android:layout_height="18dp"
-                            android:layout_marginEnd="8dp"
-                            android:visibility="gone" />
-
-                        <com.google.android.material.button.MaterialButton
-                            android:id="@+id/btnScanQr"
-                            style="@style/Widget.Material3.Button.TonalButton"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:text="@string/action_pair_qr"
-                            android:textSize="12sp" />
+                            android:textSize="12sp"
+                            app:strokeColor="@color/studio_border" />
                     </LinearLayout>
-
-                    <TextView
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
-                        android:text="@string/hint_paired_computers"
-                        android:textColor="@color/text_secondary"
-                        android:textSize="12sp" />
-
-                    <TextView
-                        android:id="@+id/tvManualModeBanner"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:text="@string/hint_manual_mode_active"
-                        android:textColor="@color/warn_text"
-                        android:textSize="12sp"
-                        android:textStyle="bold"
-                        android:visibility="gone" />
-
-                    <TextView
-                        android:id="@+id/tvNoPairedComputers"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="12dp"
-                        android:text="@string/empty_paired_computers"
-                        android:textColor="@color/text_secondary"
-                        android:textSize="13sp" />
-
-                    <LinearLayout
-                        android:id="@+id/containerPairedComputers"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:orientation="vertical" />
-                </LinearLayout>
-            </LinearLayout>
-
-            <!-- SETTINGS / ADVANCED TAB -->
-            <LinearLayout
-                android:id="@+id/containerAdvanced"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:orientation="vertical"
-                android:visibility="gone">
-
-                <!-- Appearance & Language Card -->
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
-                    android:background="@drawable/bg_glass_card"
-                    android:orientation="vertical"
-                    android:padding="18dp">
-
-                    <TextView
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:text="@string/section_appearance"
-                        android:textColor="@color/text_primary"
-                        android:textSize="16sp"
-                        android:textStyle="bold" />
-
-                    <TextView
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="10dp"
-                        android:text="@string/label_theme"
-                        android:textColor="@color/text_secondary"
-                        android:textSize="12sp"
-                        android:textStyle="bold" />
-
-                    <com.google.android.material.chip.ChipGroup
-                        android:id="@+id/chipGroupTheme"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="4dp"
-                        app:chipSpacingHorizontal="6dp"
-                        app:selectionRequired="true"
-                        app:singleSelection="true">
-
-                        <com.google.android.material.chip.Chip
-                            android:id="@+id/chipThemeAuto"
-                            style="@style/Widget.Material3.Chip.Filter"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:text="@string/theme_auto" />
-
-                        <com.google.android.material.chip.Chip
-                            android:id="@+id/chipThemeLight"
-                            style="@style/Widget.Material3.Chip.Filter"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:text="@string/theme_light" />
-
-                        <com.google.android.material.chip.Chip
-                            android:id="@+id/chipThemeDark"
-                            style="@style/Widget.Material3.Chip.Filter"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:text="@string/theme_dark" />
-                    </com.google.android.material.chip.ChipGroup>
-
-                    <TextView
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="10dp"
-                        android:text="@string/label_language"
-                        android:textColor="@color/text_secondary"
-                        android:textSize="12sp"
-                        android:textStyle="bold" />
-
-                    <com.google.android.material.chip.ChipGroup
-                        android:id="@+id/chipGroupLanguage"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="4dp"
-                        app:chipSpacingHorizontal="6dp"
-                        app:selectionRequired="true"
-                        app:singleSelection="true">
-
-                        <com.google.android.material.chip.Chip
-                            android:id="@+id/chipLangAuto"
-                            style="@style/Widget.Material3.Chip.Filter"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:text="@string/lang_auto" />
-
-                        <com.google.android.material.chip.Chip
-                            android:id="@+id/chipLangPtBr"
-                            style="@style/Widget.Material3.Chip.Filter"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:text="@string/lang_pt_br" />
-
-                        <com.google.android.material.chip.Chip
-                            android:id="@+id/chipLangEn"
-                            style="@style/Widget.Material3.Chip.Filter"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:text="@string/lang_en" />
-                    </com.google.android.material.chip.ChipGroup>
                 </LinearLayout>
 
-                <!-- Streaming Lab & Telemetry Card -->
+                <!-- 3. Streaming Lab & Telemetry Card -->
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -483,7 +524,7 @@
                         android:layout_height="wrap_content"
                         android:text="@string/section_lab"
                         android:textColor="@color/text_primary"
-                        android:textSize="16sp"
+                        android:textSize="15sp"
                         android:textStyle="bold" />
 
                     <TextView
@@ -506,7 +547,7 @@
 
                         <com.google.android.material.chip.Chip
                             android:id="@+id/chipCodecOpus"
-                            style="@style/Widget.Material3.Chip.Filter"
+                            style="@style/Widget.MicOWireless.Chip.Studio"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:checked="true"
@@ -514,7 +555,7 @@
 
                         <com.google.android.material.chip.Chip
                             android:id="@+id/chipCodecPcm16"
-                            style="@style/Widget.Material3.Chip.Filter"
+                            style="@style/Widget.MicOWireless.Chip.Studio"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:text="@string/codec_pcm16" />
@@ -541,14 +582,14 @@
 
                         <com.google.android.material.chip.Chip
                             android:id="@+id/chipBr32"
-                            style="@style/Widget.Material3.Chip.Filter"
+                            style="@style/Widget.MicOWireless.Chip.Studio"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:text="32 kbps" />
 
                         <com.google.android.material.chip.Chip
                             android:id="@+id/chipBr64"
-                            style="@style/Widget.Material3.Chip.Filter"
+                            style="@style/Widget.MicOWireless.Chip.Studio"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:checked="true"
@@ -556,14 +597,14 @@
 
                         <com.google.android.material.chip.Chip
                             android:id="@+id/chipBr96"
-                            style="@style/Widget.Material3.Chip.Filter"
+                            style="@style/Widget.MicOWireless.Chip.Studio"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:text="96 kbps" />
 
                         <com.google.android.material.chip.Chip
                             android:id="@+id/chipBr128"
-                            style="@style/Widget.Material3.Chip.Filter"
+                            style="@style/Widget.MicOWireless.Chip.Studio"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:text="128 kbps" />
@@ -598,14 +639,14 @@
 
                         <com.google.android.material.chip.Chip
                             android:id="@+id/chipDur10"
-                            style="@style/Widget.Material3.Chip.Filter"
+                            style="@style/Widget.MicOWireless.Chip.Studio"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:text="10 ms" />
 
                         <com.google.android.material.chip.Chip
                             android:id="@+id/chipDur20"
-                            style="@style/Widget.Material3.Chip.Filter"
+                            style="@style/Widget.MicOWireless.Chip.Studio"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:checked="true"
@@ -613,21 +654,21 @@
 
                         <com.google.android.material.chip.Chip
                             android:id="@+id/chipDur30"
-                            style="@style/Widget.Material3.Chip.Filter"
+                            style="@style/Widget.MicOWireless.Chip.Studio"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:text="30 ms" />
 
                         <com.google.android.material.chip.Chip
                             android:id="@+id/chipDur40"
-                            style="@style/Widget.Material3.Chip.Filter"
+                            style="@style/Widget.MicOWireless.Chip.Studio"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:text="40 ms" />
 
                         <com.google.android.material.chip.Chip
                             android:id="@+id/chipDur60"
-                            style="@style/Widget.Material3.Chip.Filter"
+                            style="@style/Widget.MicOWireless.Chip.Studio"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:text="60 ms" />
@@ -653,7 +694,7 @@
 
                         <com.google.android.material.chip.Chip
                             android:id="@+id/chipMono"
-                            style="@style/Widget.Material3.Chip.Filter"
+                            style="@style/Widget.MicOWireless.Chip.Studio"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:checked="true"
@@ -661,7 +702,7 @@
 
                         <com.google.android.material.chip.Chip
                             android:id="@+id/chipStereo"
-                            style="@style/Widget.Material3.Chip.Filter"
+                            style="@style/Widget.MicOWireless.Chip.Studio"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:text="@string/label_stereo" />
@@ -731,7 +772,6 @@
                             android:checked="true" />
                     </LinearLayout>
 
-                    <!-- Telemetry Readout Chips (Consolidated in Settings) -->
                     <com.google.android.material.chip.ChipGroup
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
@@ -883,7 +923,7 @@
                         android:textSize="12sp" />
                 </LinearLayout>
 
-                <!-- Manual Connection Card (Hidden in Settings) -->
+                <!-- 4. Manual Connection Card (Hidden in Settings) -->
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -904,7 +944,7 @@
                             android:layout_weight="1"
                             android:text="@string/section_manual_connection"
                             android:textColor="@color/text_primary"
-                            android:textSize="16sp"
+                            android:textSize="15sp"
                             android:textStyle="bold" />
 
                         <com.google.android.material.materialswitch.MaterialSwitch
@@ -1031,6 +1071,43 @@
                     </LinearLayout>
                 </LinearLayout>
             </LinearLayout>
-        </LinearLayout>
+        </FrameLayout>
     </androidx.core.widget.NestedScrollView>
-</FrameLayout>
+
+    <!-- Pinned Bottom Studio Footer Bar (Option 1 Mockup) -->
+    <LinearLayout
+        android:id="@+id/studioFooter"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@drawable/bg_studio_footer"
+        android:gravity="center_vertical"
+        android:minHeight="44dp"
+        android:orientation="horizontal"
+        android:paddingStart="20dp"
+        android:paddingTop="10dp"
+        android:paddingEnd="20dp"
+        android:paddingBottom="10dp">
+
+        <TextView
+            android:id="@+id/tvFooterMic"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:clickable="true"
+            android:ellipsize="end"
+            android:focusable="true"
+            android:maxLines="1"
+            android:text="@string/label_default_mic_short"
+            android:textColor="@color/text_secondary"
+            android:textSize="12sp" />
+
+        <TextView
+            android:id="@+id/tvFooterCodec"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="12dp"
+            android:textColor="@color/text_secondary"
+            android:textSize="12sp" />
+    </LinearLayout>
+</LinearLayout>
