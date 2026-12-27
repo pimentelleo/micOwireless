@@ -152,6 +152,8 @@ class StreamForegroundService : Service() {
         val desktopReachable: Boolean,
         val activeCodec: String,
         val activeTargetIp: String,
+        val targetName: String,
+        val resolvingTarget: Boolean,
         val packetsSent: Long,
         val sessionId: Long,
         val startedAtMs: Long,
@@ -220,6 +222,11 @@ class StreamForegroundService : Service() {
                 return if (isStreaming.get()) START_STICKY else START_NOT_STICKY
             }
 
+            ACTION_START_AUTO_PAIRED -> {
+                val explicitHostId = intent.getStringExtra(EXTRA_EXPLICIT_HOST_ID)?.trim().orEmpty()
+                return beginAutoPairedStream(explicitHostId, startId)
+            }
+
             ACTION_START_STREAM -> {
                 val config = readConfigFromIntent(intent)
                 val error = config?.validateError() ?: getString(R.string.err_invalid_config)
@@ -281,6 +288,8 @@ class StreamForegroundService : Service() {
             AppPrefs.CODEC_PCM16
         }
         activeTargetIp = config.targetIp.trim()
+        activeTargetName = config.pairedHostName.ifBlank { config.targetIp.trim() }
+        resolvingTarget.set(false)
         networkChangedFlag.set(false)
         udpSocketResetNeeded.set(false)
         liveTargetAddress.set(runCatching { InetAddress.getByName(config.targetIp.trim()) }.getOrNull())
@@ -298,6 +307,164 @@ class StreamForegroundService : Service() {
         notifyStateChanged()
         startWorker(config)
         return START_STICKY
+    }
+
+    private fun beginAutoPairedStream(explicitHostId: String, startId: Int): Int {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            lastError = getString(R.string.err_mic_permission)
+            clearPersistedState(this)
+            notifyStateChanged()
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+
+        stopWorker()
+        activeConfig = null
+        currentConfig = null
+        lastError = null
+        activeInputName = null
+        packetsSent.set(0L)
+        isMuted.set(false)
+        focusPaused.set(false)
+        pausedByCall.set(false)
+        audioLevelMilli.set(0)
+        latencyMs.set(-1)
+        desktopReachable.set(true)
+        activeTargetIp = ""
+        activeTargetName = ""
+        resolvingTarget.set(true)
+        sessionId = 0L
+        startedAtMs = 0L
+        isStreaming.set(true)
+
+        promoteForegroundNotification(buildConnectingNotification())
+        StreamTileService.requestRefresh(this)
+        notifyStateChanged()
+
+        workerRunning.set(true)
+        val thread = Thread({
+            resolveAndLaunchAutoPaired(explicitHostId, startId)
+        }, "MicOWirelessResolveThread")
+        workerThread = thread
+        thread.start()
+        return START_NOT_STICKY
+    }
+
+    private fun resolveAndLaunchAutoPaired(explicitHostId: String, startId: Int) {
+        val prefs = AppPrefs(this)
+        val paired = prefs.pairedComputers
+
+        fun buildManualFallback(): StreamConfig? {
+            if (!prefs.manualModeEnabled) return null
+            val candidate = StreamConfig(
+                targetIp = prefs.targetIp,
+                port = prefs.port,
+                secureMode = prefs.secureMode,
+                pairCode = prefs.pairCode,
+                packetDurationMs = prefs.packetDurationMs,
+                channels = prefs.channels,
+                autoGain = prefs.autoGain,
+                echoCancel = prefs.echoCancel,
+                noiseSuppress = prefs.noiseSuppress,
+                inputDeviceId = prefs.inputDeviceId,
+                codec = prefs.codec,
+                opusBitrateKbps = prefs.opusBitrateKbps,
+            )
+            return if (candidate.validateError() == null) candidate else null
+        }
+
+        fun failResolve(message: String) {
+            if (!workerRunning.get()) return
+            mainHandler.post {
+                lastError = message
+                stopStreamingAndSelf(clearPrefs = true, stopId = startId)
+            }
+        }
+
+        if (paired.isEmpty()) {
+            val manual = buildManualFallback()
+            if (manual != null) {
+                mainHandler.post {
+                    if (workerRunning.get()) {
+                        beginStream(manual, startId)
+                    }
+                }
+            } else {
+                failResolve(getString(R.string.err_no_paired_computers))
+            }
+            return
+        }
+
+        val online = runCatching {
+            DesktopDiscovery.probePairedDesktops(
+                computers = paired,
+                deviceName = friendlyDeviceName(),
+                timeoutMs = 1_000,
+            )
+        }.getOrDefault(emptyMap())
+
+        if (!workerRunning.get()) return
+
+        for ((hostId, desktop) in online) {
+            prefs.updatePairedComputerAddress(hostId, desktop.ip, desktop.port, desktop.name)
+        }
+
+        when (
+            val resolution = PairedComputerStore.resolveTarget(
+                paired = prefs.pairedComputers,
+                onlineByHostId = online,
+                preferredHostId = prefs.preferredHostId,
+                explicitHostId = explicitHostId,
+            )
+        ) {
+            is TargetResolution.Resolved -> {
+                val pc = resolution.computer
+                val resolvedConfig = StreamConfig(
+                    targetIp = resolution.liveIp,
+                    port = pc.port,
+                    secureMode = pc.secureMode,
+                    pairCode = pc.pairCode,
+                    packetDurationMs = prefs.packetDurationMs,
+                    channels = prefs.channels,
+                    autoGain = prefs.autoGain,
+                    echoCancel = prefs.echoCancel,
+                    noiseSuppress = prefs.noiseSuppress,
+                    inputDeviceId = prefs.inputDeviceId,
+                    codec = prefs.codec,
+                    opusBitrateKbps = prefs.opusBitrateKbps,
+                    pairedHostId = pc.hostId,
+                    pairedHostName = pc.name,
+                )
+                mainHandler.post {
+                    if (workerRunning.get()) {
+                        beginStream(resolvedConfig, startId)
+                    }
+                }
+            }
+
+            is TargetResolution.MultipleOnlineNoPreferred -> {
+                failResolve(getString(R.string.err_multiple_pcs_online_fmt, resolution.online.size))
+            }
+
+            TargetResolution.NoneOnline -> {
+                val manual = buildManualFallback()
+                if (manual != null) {
+                    mainHandler.post {
+                        if (workerRunning.get()) {
+                            beginStream(manual, startId)
+                        }
+                    }
+                } else {
+                    failResolve(getString(R.string.err_no_paired_online))
+                }
+            }
+
+            TargetResolution.NoPairedComputers -> {
+                failResolve(getString(R.string.err_no_paired_computers))
+            }
+        }
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
@@ -328,6 +495,8 @@ class StreamForegroundService : Service() {
         udpSocketResetNeeded.set(false)
         liveTargetAddress.set(null)
         activeTargetIp = ""
+        activeTargetName = ""
+        resolvingTarget.set(false)
         isMuted.set(false)
         if (isStreaming.getAndSet(false)) {
             sessionId = 0L
@@ -398,6 +567,10 @@ class StreamForegroundService : Service() {
     }
 
     private fun promoteForeground(config: StreamConfig) {
+        promoteForegroundNotification(buildNotification(config))
+    }
+
+    private fun promoteForegroundNotification(notification: Notification) {
         val foregroundServiceType =
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
@@ -407,9 +580,42 @@ class StreamForegroundService : Service() {
         ServiceCompat.startForeground(
             this,
             NOTIFICATION_ID,
-            buildNotification(config),
+            notification,
             foregroundServiceType,
         )
+    }
+
+    private fun buildConnectingNotification(): Notification {
+        createChannelIfNeeded()
+        val launchIntent =
+            packageManager.getLaunchIntentForPackage(packageName)
+                ?: Intent(this, MainActivity::class.java)
+        val pendingIntentFlags =
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        val pendingIntent =
+            PendingIntent.getActivity(this, 0, launchIntent, pendingIntentFlags)
+        val stopIntent =
+            Intent(this, StreamForegroundService::class.java).apply {
+                action = ACTION_STOP_STREAM
+            }
+        val stopPendingIntent =
+            PendingIntent.getService(this, 1, stopIntent, pendingIntentFlags)
+
+        return NotificationCompat
+            .Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_mic)
+            .setContentTitle(getString(R.string.notif_title_connecting))
+            .setContentText(getString(R.string.notif_content_connecting))
+            .setContentIntent(pendingIntent)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setSilent(true)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .addAction(0, getString(R.string.notif_action_stop), stopPendingIntent)
+            .build()
     }
 
     private fun startWorker(config: StreamConfig) {
@@ -512,7 +718,9 @@ class StreamForegroundService : Service() {
                             activeTargetIp = found.ip
                             if (ipChanged) {
                                 udpSocketResetNeeded.set(true)
-                                AppPrefs(this).targetIp = found.ip
+                                val appPrefs = AppPrefs(this)
+                                appPrefs.targetIp = found.ip
+                                appPrefs.updatePairedComputerAddress(config.pairedHostId, found.ip, found.port, found.name)
                                 activeConfig = activeConfig?.copy(targetIp = found.ip)
                                 activeConfig?.let {
                                     savePersistedConfig(this, it)
@@ -604,7 +812,9 @@ class StreamForegroundService : Service() {
                 )
                 if (found != null && workerRunning.get()) {
                     initialIp = found.ip
-                    AppPrefs(this).targetIp = found.ip
+                    val appPrefs = AppPrefs(this)
+                    appPrefs.targetIp = found.ip
+                    appPrefs.updatePairedComputerAddress(config.pairedHostId, found.ip, found.port, found.name)
                     activeConfig = activeConfig?.copy(targetIp = found.ip)
                     activeConfig?.let {
                         savePersistedConfig(this, it)
@@ -922,6 +1132,8 @@ class StreamForegroundService : Service() {
         udpSocketResetNeeded.set(false)
         liveTargetAddress.set(null)
         activeTargetIp = ""
+        activeTargetName = ""
+        resolvingTarget.set(false)
         audioLevelMilli.set(0)
         latencyMs.set(-1)
         desktopReachable.set(true)
@@ -982,6 +1194,7 @@ class StreamForegroundService : Service() {
             if (mutedNow) R.string.notif_action_unmute else R.string.notif_action_mute,
         )
 
+        val displayTarget = config.pairedHostName.ifBlank { activeTargetIp.ifBlank { config.targetIp } }
         return NotificationCompat
             .Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_mic)
@@ -989,7 +1202,7 @@ class StreamForegroundService : Service() {
             .setContentText(
                 getString(
                     R.string.notif_content_fmt,
-                    activeTargetIp.ifBlank { config.targetIp },
+                    displayTarget,
                     config.port,
                     securityLabel,
                     config.packetDurationMs,
@@ -1074,8 +1287,11 @@ class StreamForegroundService : Service() {
         private const val PREFS_NAME = "micowireless_stream_state"
 
         const val ACTION_START_STREAM = "dev.micowireless.micowireless_mobile.ACTION_START_STREAM"
+        const val ACTION_START_AUTO_PAIRED = "dev.micowireless.micowireless_mobile.ACTION_START_AUTO_PAIRED"
         const val ACTION_STOP_STREAM = "dev.micowireless.micowireless_mobile.ACTION_STOP_STREAM"
         const val ACTION_TOGGLE_MUTE = "dev.micowireless.micowireless_mobile.ACTION_TOGGLE_MUTE"
+
+        private const val EXTRA_EXPLICIT_HOST_ID = "explicitHostId"
 
         private const val EXTRA_TARGET_IP = "targetIp"
         private const val EXTRA_PORT = "port"
@@ -1098,6 +1314,7 @@ class StreamForegroundService : Service() {
         private val listeners = CopyOnWriteArraySet<StateListener>()
 
         private val isStreaming = AtomicBoolean(false)
+        private val resolvingTarget = AtomicBoolean(false)
         private val isMuted = AtomicBoolean(false)
         private val pausedByCall = AtomicBoolean(false)
         private val audioLevelMilli = AtomicInteger(0)
@@ -1124,6 +1341,9 @@ class StreamForegroundService : Service() {
         private var activeTargetIp: String = ""
 
         @Volatile
+        private var activeTargetName: String = ""
+
+        @Volatile
         private var lastError: String? = null
 
         fun addStateListener(listener: StateListener) {
@@ -1136,12 +1356,14 @@ class StreamForegroundService : Service() {
 
         fun currentStatus(): StreamStatus {
             val streaming = isStreaming.get()
+            val resolving = streaming && resolvingTarget.get()
             val muted = isMuted.get()
             val paused = pausedByCall.get()
-            val level = if (streaming && !muted && !paused) audioLevelMilli.get() / 1000f else 0f
-            val rtt = if (streaming) latencyMs.get() else -1
-            val reachable = if (streaming) desktopReachable.get() else true
+            val level = if (streaming && !resolving && !muted && !paused) audioLevelMilli.get() / 1000f else 0f
+            val rtt = if (streaming && !resolving) latencyMs.get() else -1
+            val reachable = if (streaming && !resolving) desktopReachable.get() else true
             val resolvedIp = if (streaming) activeTargetIp.ifBlank { currentConfig?.targetIp.orEmpty() } else ""
+            val resolvedName = if (streaming) activeTargetName.ifBlank { resolvedIp } else ""
             return StreamStatus(
                 isStreaming = streaming,
                 isMuted = muted,
@@ -1151,6 +1373,8 @@ class StreamForegroundService : Service() {
                 desktopReachable = reachable,
                 activeCodec = activeCodec,
                 activeTargetIp = resolvedIp,
+                targetName = resolvedName,
+                resolvingTarget = resolving,
                 packetsSent = packetsSent.get(),
                 sessionId = sessionId,
                 startedAtMs = startedAtMs,
@@ -1181,6 +1405,14 @@ class StreamForegroundService : Service() {
                     listener.onStreamStateChanged(snapshot)
                 }
             }
+        }
+
+        fun startAutoPairedStream(context: Context, explicitHostId: String = "") {
+            val intent = Intent(context, StreamForegroundService::class.java).apply {
+                action = ACTION_START_AUTO_PAIRED
+                putExtra(EXTRA_EXPLICIT_HOST_ID, explicitHostId)
+            }
+            ContextCompat.startForegroundService(context, intent)
         }
 
         fun startStream(context: Context, config: StreamConfig) {

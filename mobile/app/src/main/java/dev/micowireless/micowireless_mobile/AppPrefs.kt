@@ -73,6 +73,99 @@ class AppPrefs(context: Context) {
         get() = prefs.getString(KEY_PAIRED_HOST_NAME, "").orEmpty().trim()
         set(value) = prefs.edit().putString(KEY_PAIRED_HOST_NAME, value.trim().take(64)).apply()
 
+    var pairedComputers: List<PairedComputer>
+        get() {
+            val stored = PairedComputerStore.decodeList(prefs.getString(KEY_PAIRED_COMPUTERS, "").orEmpty())
+            if (stored.isNotEmpty()) {
+                return stored
+            }
+            val legacyId = pairedHostId
+            if (legacyId.isNotEmpty()) {
+                val migrated = listOf(
+                    PairedComputer(
+                        hostId = legacyId,
+                        name = pairedHostName.ifBlank { "micOwireless Desktop" },
+                        lastKnownIp = targetIp,
+                        port = port,
+                        pairCode = pairCode,
+                        secureMode = secureMode,
+                    ),
+                )
+                prefs.edit()
+                    .putString(KEY_PAIRED_COMPUTERS, PairedComputerStore.encodeList(migrated))
+                    .remove(KEY_PAIRED_HOST_ID)
+                    .remove(KEY_PAIRED_HOST_NAME)
+                    .apply()
+                return migrated
+            }
+            return emptyList()
+        }
+        set(value) {
+            prefs.edit()
+                .putString(KEY_PAIRED_COMPUTERS, PairedComputerStore.encodeList(value))
+                .apply()
+        }
+
+    var preferredHostId: String
+        get() = prefs.getString(KEY_PREFERRED_HOST_ID, "").orEmpty().trim().lowercase()
+        set(value) = prefs.edit().putString(KEY_PREFERRED_HOST_ID, value.trim().lowercase()).apply()
+
+    var manualModeEnabled: Boolean
+        get() = prefs.getBoolean(KEY_MANUAL_MODE_ENABLED, false)
+        set(value) = prefs.edit().putBoolean(KEY_MANUAL_MODE_ENABLED, value).apply()
+
+    fun upsertPairedComputer(computer: PairedComputer) {
+        val cleanId = computer.hostId.trim().lowercase()
+        if (cleanId.isEmpty()) return
+        val normalized = computer.copy(
+            hostId = cleanId,
+            name = computer.name.trim().take(64).ifBlank { "micOwireless Desktop" },
+            lastKnownIp = computer.lastKnownIp.trim(),
+            pairCode = computer.pairCode.trim(),
+        )
+        val current = pairedComputers.toMutableList()
+        val idx = current.indexOfFirst { it.hostId == cleanId }
+        if (idx >= 0) {
+            current[idx] = normalized
+        } else {
+            current.add(0, normalized)
+        }
+        pairedComputers = current
+    }
+
+    fun removePairedComputer(hostId: String) {
+        val cleanId = hostId.trim().lowercase()
+        if (cleanId.isEmpty()) return
+        val updated = pairedComputers.filterNot { it.hostId == cleanId }
+        pairedComputers = updated
+        if (preferredHostId == cleanId) {
+            preferredHostId = ""
+        }
+    }
+
+    fun updatePairedComputerAddress(
+        hostId: String,
+        ip: String,
+        port: Int? = null,
+        name: String? = null,
+    ) {
+        val cleanId = hostId.trim().lowercase()
+        if (cleanId.isEmpty()) return
+        val current = pairedComputers.toMutableList()
+        val idx = current.indexOfFirst { it.hostId == cleanId }
+        if (idx < 0) return
+        val existing = current[idx]
+        val next = existing.copy(
+            lastKnownIp = ip.trim().ifBlank { existing.lastKnownIp },
+            port = port?.takeIf { it in 1..65535 } ?: existing.port,
+            name = name?.trim()?.take(64)?.ifBlank { existing.name } ?: existing.name,
+        )
+        if (next != existing) {
+            current[idx] = next
+            pairedComputers = current
+        }
+    }
+
     fun clearPairing() {
         prefs.edit()
             .remove(KEY_PAIRED_HOST_ID)
@@ -97,6 +190,9 @@ class AppPrefs(context: Context) {
         private const val KEY_OPUS_BITRATE_KBPS = "opusBitrateKbps"
         private const val KEY_PAIRED_HOST_ID = "pairedHostId"
         private const val KEY_PAIRED_HOST_NAME = "pairedHostName"
+        private const val KEY_PAIRED_COMPUTERS = "pairedComputers"
+        private const val KEY_PREFERRED_HOST_ID = "preferredHostId"
+        private const val KEY_MANUAL_MODE_ENABLED = "manualModeEnabled"
 
         const val THEME_AUTO = "auto"
         const val THEME_LIGHT = "light"

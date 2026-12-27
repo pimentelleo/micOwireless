@@ -48,30 +48,37 @@ class StreamTileService : TileService(), StreamForegroundService.StateListener {
         }
 
         val prefs = AppPrefs(this)
-        val config = StreamForegroundService.StreamConfig(
-            targetIp = prefs.targetIp,
-            port = prefs.port,
-            secureMode = prefs.secureMode,
-            pairCode = prefs.pairCode,
-            packetDurationMs = prefs.packetDurationMs,
-            channels = prefs.channels,
-            autoGain = prefs.autoGain,
-            echoCancel = prefs.echoCancel,
-            noiseSuppress = prefs.noiseSuppress,
-            inputDeviceId = prefs.inputDeviceId,
-            codec = prefs.codec,
-            opusBitrateKbps = prefs.opusBitrateKbps,
-            pairedHostId = prefs.pairedHostId,
-            pairedHostName = prefs.pairedHostName,
-        )
-        if (config.validateError() != null) {
+        val hasPaired = prefs.pairedComputers.isNotEmpty()
+        if (!hasPaired && !prefs.manualModeEnabled) {
             openMainActivity()
             return
         }
 
         try {
-            StreamForegroundService.startStream(this, config)
-            updateTile(StreamForegroundService.currentStatus().copy(isStreaming = true, isMuted = false))
+            if (!hasPaired && prefs.manualModeEnabled) {
+                val config = StreamForegroundService.StreamConfig(
+                    targetIp = prefs.targetIp,
+                    port = prefs.port,
+                    secureMode = prefs.secureMode,
+                    pairCode = prefs.pairCode,
+                    packetDurationMs = prefs.packetDurationMs,
+                    channels = prefs.channels,
+                    autoGain = prefs.autoGain,
+                    echoCancel = prefs.echoCancel,
+                    noiseSuppress = prefs.noiseSuppress,
+                    inputDeviceId = prefs.inputDeviceId,
+                    codec = prefs.codec,
+                    opusBitrateKbps = prefs.opusBitrateKbps,
+                )
+                if (config.validateError() != null) {
+                    openMainActivity()
+                    return
+                }
+                StreamForegroundService.startStream(this, config)
+            } else {
+                StreamForegroundService.startAutoPairedStream(this)
+            }
+            updateTile(StreamForegroundService.currentStatus().copy(isStreaming = true, resolvingTarget = hasPaired))
         } catch (error: Exception) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
                 error is ForegroundServiceStartNotAllowedException
@@ -107,8 +114,9 @@ class StreamTileService : TileService(), StreamForegroundService.StateListener {
         tile.state = if (status.isStreaming) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             tile.subtitle = when {
+                status.isStreaming && status.resolvingTarget -> getString(R.string.chip_connecting)
                 status.isStreaming && status.isMuted -> getString(R.string.chip_muted)
-                status.isStreaming -> getString(R.string.chip_live)
+                status.isStreaming -> status.targetName.ifBlank { getString(R.string.chip_live) }
                 else -> getString(R.string.chip_idle)
             }
         }

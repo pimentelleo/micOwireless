@@ -45,6 +45,7 @@ export type Translation = {
 
   pairQrTitle: string;
   pairQrSubtitle: string;
+  pcNameChip: string;
   showQr: string;
   hideQr: string;
   qrIpLabel: string;
@@ -52,6 +53,9 @@ export type Translation = {
   copyPairCode: string;
   copied: string;
   latencyChip: string;
+  manualSectionTitle: string;
+  manualSectionHint: string;
+  manualOpenSummary: string;
 
   virtualMicTitle: string;
   virtualMicReady: string;
@@ -215,8 +219,9 @@ const en: Translation = {
   alertOpenSettings: "Open Settings",
   alertOpenDiagnostics: "Open Diagnostics",
 
-  pairQrTitle: "Quick Pairing",
-  pairQrSubtitle: "Scan once on Android to pair this PC. It reconnects automatically across Wi-Fi, USB Tethering, and Hotspot.",
+  pairQrTitle: "Pair Phone (QR Code)",
+  pairQrSubtitle: "Scan once in Android's Paired Computers. No IP or manual setup required — it reconnects automatically across Wi-Fi, USB Tethering, and Hotspot.",
+  pcNameChip: "Computer",
   showQr: "Show QR Code",
   hideQr: "Hide QR Code",
   qrIpLabel: "Network IP for QR",
@@ -224,6 +229,10 @@ const en: Translation = {
   copyPairCode: "Copy Code",
   copied: "Copied!",
   latencyChip: "Latency",
+  manualSectionTitle: "Manual Connection & Security (Advanced)",
+  manualSectionHint:
+    "Normal pairing uses only the QR Code on Home. Expand this menu only if you need manual IP / Port / Pair Code setup (e.g. VPN/Tailscale or a phone without a camera).",
+  manualOpenSummary: "Configure manual connection details",
 
   virtualMicTitle: "Virtual Microphone (VB-CABLE)",
   virtualMicReady: "Ready",
@@ -410,8 +419,9 @@ const ptBR: Translation = {
   alertOpenSettings: "Ver Configurações",
   alertOpenDiagnostics: "Ver Diagnóstico",
 
-  pairQrTitle: "Pareamento Rápido",
-  pairQrSubtitle: "Escaneie uma vez no Android para parear este PC. Ele reconecta sozinho em Wi-Fi, USB Tethering e Hotspot.",
+  pairQrTitle: "Parear Celular (QR Code)",
+  pairQrSubtitle: "Escaneie uma vez em Computadores Pareados no Android. Não precisa digitar IP — ele reconecta sozinho em Wi-Fi, USB Tethering e Hotspot.",
+  pcNameChip: "Computador",
   showQr: "Mostrar QR Code",
   hideQr: "Ocultar QR Code",
   qrIpLabel: "IP de rede para o QR",
@@ -419,6 +429,10 @@ const ptBR: Translation = {
   copyPairCode: "Copiar",
   copied: "Copiado!",
   latencyChip: "Latência",
+  manualSectionTitle: "Conexão Manual e Segurança (Avançado)",
+  manualSectionHint:
+    "No uso normal, basta escanear o QR Code na tela Principal. Abra este menu apenas se precisar configurar IP / Porta / Código manualmente (ex.: VPN/Tailscale ou celular sem câmera).",
+  manualOpenSummary: "Configurar detalhes da conexão manual",
 
   virtualMicTitle: "Microfone Virtual (VB-CABLE)",
   virtualMicReady: "Pronto",

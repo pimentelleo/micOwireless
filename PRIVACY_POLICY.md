@@ -20,7 +20,7 @@ This program will not transfer any information to other networked systems unless
 
 ## Local storage
 
-- Preferences (port, output device, network interface, persistent random PC `host_id`, paired PC metadata, pair code, theme, language, codec, and tuning settings) are stored locally on-device (`settings.json` / Android `SharedPreferences`).
+- Preferences (port, output device, network interface, persistent random PC `host_id`, paired computers list and preferred PC, pair code, theme, language, codec, and tuning settings) are stored locally on-device (`settings.json` / Android `SharedPreferences`).
 
 ## Data control
 

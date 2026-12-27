@@ -1,4 +1,4 @@
-# E2E Validation Matrix (v0.9.0 RC → v1.0.0)
+# E2E Validation Matrix (v0.10.0 RC → v1.0.0)
 
 | Scenario | Method | Result |
 | --- | --- | --- |
@@ -12,16 +12,16 @@
 | Virtual audio (VB-CABLE) & firewall classification + reason codes | `cargo test` (`classify_virtual_audio_devices_*`, `firewall_status_includes_reason_codes`) | ✅ Pass |
 | Desktop settings persistence (`host_id`, `selected_interface`, defaults) | `cargo test` (`desktop_settings_roundtrip_and_defaults`) | ✅ Pass |
 | Desktop `ms-store` feature compilation (no self-updater) | `cargo check --features ms-store` | ✅ Pass |
-| Android unit tests (protocol, Opus framing, HMAC proof, QR identity, directed broadcast, mic labels, VU meter, discovery/ping) | `.\gradlew.bat testDebugUnitTest` | ✅ Pass |
+| Android unit tests (protocol, Opus framing, HMAC proof, QR identity, multi-PC Paired Computers store & target resolver, directed broadcast, mic labels, VU meter, discovery/ping) | `.\gradlew.bat testDebugUnitTest` | ✅ Pass |
 | Physical phone ↔ Windows validation (v1.0.0 gate) | Manual device run below | ⏳ Pending operator run |
 
 ## Manual physical run checklist before tagging `v1.0.0`
 
-1. **Auto-updater (GitHub build):** upgrade Desktop from `v0.8.0` → `v0.9.0` and confirm clean relaunch.
+1. **Auto-updater (GitHub build):** upgrade Desktop from `v0.9.0` → `v0.10.0` and confirm clean relaunch.
 2. **Single-instance & Tray:** close window (`X` minimizes to tray), launch shortcut again, confirm existing window focuses without opening a second instance; test **Start with Windows**.
-3. **QR Code Pairing with Identity:** scan Desktop QR code from Android (test both Light and Dark themes, PT-BR and EN) and verify the paired PC chip appears.
-4. **Network Interface Selection (VPN scenario):** on Desktop, pick a specific `Interface [IP]` (e.g., Wi-Fi or Ethernet) while a VPN is active; verify receiver binds strictly to that IP, replies come from it, and audio arrives cleanly.
-5. **Cross-Network Auto-Reconnect (Wi-Fi / USB Tethering / Hotspot):** after pairing once, switch between home Wi-Fi, **USB Tethering**, and **Android Wi-Fi Hotspot** (with firewall allowing Public profile) and verify Android rediscovers the paired PC and reconnects automatically without re-entering IP or re-scanning QR.
-6. **Opus over UDP:** stream Opus (64 kbps default) into VB-CABLE and test in Discord / OBS / Meet; confirm clean pitch at 44.1 / 48 kHz, **VU meter**, **Mute** (Desktop, Tray, Android, Notification, Quick Settings Tile), and **Gain**.
-7. **VB-CABLE Assistant:** test detection/auto-selection and verify the default-output warning + Sound Settings shortcut if Windows switches playback device.
-8. **Background & Phone Call Resilience:** stream 15–30 min with screen off; place/receive a phone call to verify automatic pause/resume (`AudioFocus`); switch Bluetooth mic; close Desktop to verify "Desktop unreachable" alert and automatic reconnection when reopened.
+3. **Paired Computers (Multi-PC) & QR Code:** pair 2 PCs via QR Code (Light/Dark, PT-BR/EN); verify natural Online/Offline status updates without a Discover button; confirm auto-connect when 1 PC is online, refusal when 2 PCs are online without a Preferred (★) PC, and instant connect when Preferred (★) is set.
+4. **Quick Settings Tile:** toggle streaming directly from the Android Quick Settings shade and confirm it auto-connects to the online (or preferred) paired PC and shows the PC name on the tile.
+5. **Hidden Manual Connection:** confirm manual IP/Port/Pair Code controls live only in Android **Advanced** and Desktop **Settings** (collapsed by default).
+6. **Network Interface Selection (VPN scenario):** on Desktop, pick a specific `Interface [IP]` (e.g., Wi-Fi or Ethernet) while a VPN is active; verify receiver binds strictly to that IP, replies come from it, and audio arrives cleanly.
+7. **Cross-Network Auto-Reconnect (Wi-Fi / USB Tethering / Hotspot):** switch between home Wi-Fi, **USB Tethering**, and **Android Wi-Fi Hotspot** and verify Android rediscovers the paired PC and reconnects automatically.
+8. **Opus over UDP, VB-CABLE & Call Resilience:** stream Opus (64 kbps default) into VB-CABLE in Discord / OBS / Meet; verify VU meter, Mute, Gain, 15–30 min screen-off background run, and automatic pause/resume during a phone call (`AudioFocus`).

@@ -7,9 +7,13 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkRequest
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -20,9 +24,12 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
+import android.util.TypedValue
+import android.view.Gravity
 import android.view.View
 import android.widget.ArrayAdapter
 import android.widget.AutoCompleteTextView
+import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.activity.SystemBarStyle
@@ -59,18 +66,17 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
     private lateinit var containerHome: View
     private lateinit var containerAdvanced: View
 
-    private lateinit var btnDiscover: MaterialButton
     private lateinit var btnScanQr: MaterialButton
     private lateinit var progressDiscover: ProgressBar
-    private lateinit var layoutPairedPc: View
-    private lateinit var tvPairedPcInfo: TextView
-    private lateinit var btnUnpairPc: MaterialButton
+    private lateinit var tvManualModeBanner: TextView
+    private lateinit var tvNoPairedComputers: TextView
+    private lateinit var containerPairedComputers: LinearLayout
+
+    private lateinit var swManualMode: MaterialSwitch
+    private lateinit var layoutManualFields: View
     private lateinit var tilTargetIp: View
     private lateinit var etTargetIp: TextInputEditText
     private lateinit var etPort: TextInputEditText
-    private lateinit var tvDiscoveredLabel: TextView
-    private lateinit var chipGroupDesktops: ChipGroup
-
     private lateinit var swSecureMode: MaterialSwitch
     private lateinit var etPairCode: TextInputEditText
     private lateinit var btnRegenerateCode: MaterialButton
@@ -114,13 +120,25 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
     private lateinit var tvProtocolSummary: TextView
 
     private var currentStatus = StreamForegroundService.currentStatus()
-    private var discovering = false
     private var autoProbing = false
     private var lastAutoProbeMs = 0L
+    private var onlineDesktops: Map<String, DesktopDiscovery.DiscoveredDesktop> = emptyMap()
+    private var selectedHostId: String = ""
     private var pendingStartConfig: StreamForegroundService.StreamConfig? = null
+    private var pendingAutoStartExplicitId: String? = null
     private var hydrating = false
     private var micOptions: List<AudioInputManager.MicOption> = emptyList()
     private var audioManager: AudioManager? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+
+    private val probeRunnable = object : Runnable {
+        override fun run() {
+            if (!currentStatus.isStreaming && !prefs.manualModeEnabled && prefs.pairedComputers.isNotEmpty()) {
+                probePairedComputers(force = false)
+                mainHandler.postDelayed(this, 4_500L)
+            }
+        }
+    }
 
     private val audioDeviceCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
@@ -145,7 +163,9 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
         val config = pendingStartConfig
+        val autoExplicitId = pendingAutoStartExplicitId
         pendingStartConfig = null
+        pendingAutoStartExplicitId = null
         if (!granted) {
             showError(getString(R.string.err_mic_permission))
             return@registerForActivityResult
@@ -153,6 +173,9 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
         if (config != null) {
             maybeRequestNotificationPermission()
             launchNativeStream(config)
+        } else if (autoExplicitId != null) {
+            maybeRequestNotificationPermission()
+            launchAutoPairedStream(autoExplicitId)
         }
     }
 
@@ -176,28 +199,46 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
             return@registerForActivityResult
         }
         clearError()
-        hydrating = true
-        etTargetIp.setText(parsed.ip)
-        etPort.setText(parsed.port.toString())
-        swSecureMode.isChecked = parsed.secureMode
-        if (parsed.pairCode.isNotEmpty()) {
-            etPairCode.setText(parsed.pairCode)
-            prefs.pairCode = parsed.pairCode
-        }
-        hydrating = false
-        prefs.targetIp = parsed.ip
-        prefs.port = parsed.port
-        prefs.secureMode = parsed.secureMode
         if (parsed.hostId.isNotEmpty()) {
-            prefs.pairedHostId = parsed.hostId
-            prefs.pairedHostName = parsed.hostName
+            val computer = PairedComputer(
+                hostId = parsed.hostId,
+                name = parsed.hostName.ifBlank { "micOwireless Desktop" },
+                lastKnownIp = parsed.ip,
+                port = parsed.port,
+                pairCode = parsed.pairCode,
+                secureMode = parsed.secureMode,
+            )
+            prefs.upsertPairedComputer(computer)
+            prefs.manualModeEnabled = false
+            hydrating = true
+            swManualMode.isChecked = false
+            hydrating = false
+            updateManualModeUi()
+            selectedHostId = computer.hostId
+            renderPairedComputers()
+            probePairedComputers(force = true)
+            tvStatusMessage.text = getString(R.string.qr_scan_success)
         } else {
-            prefs.clearPairing()
+            // Backward compatibility for legacy QR codes without hostId.
+            hydrating = true
+            etTargetIp.setText(parsed.ip)
+            etPort.setText(parsed.port.toString())
+            swSecureMode.isChecked = parsed.secureMode
+            if (parsed.pairCode.isNotEmpty()) {
+                etPairCode.setText(parsed.pairCode)
+                prefs.pairCode = parsed.pairCode
+            }
+            swManualMode.isChecked = true
+            hydrating = false
+            prefs.targetIp = parsed.ip
+            prefs.port = parsed.port
+            prefs.secureMode = parsed.secureMode
+            prefs.manualModeEnabled = true
+            updateManualModeUi()
+            updateSecurityHint()
+            updateEncryptionChip(parsed.secureMode)
+            tvStatusMessage.text = getString(R.string.qr_scan_success)
         }
-        updatePairedPcUi()
-        updateSecurityHint()
-        updateEncryptionChip(parsed.secureMode)
-        tvStatusMessage.text = getString(R.string.qr_scan_success)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -226,6 +267,7 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
         super.onStart()
         StreamForegroundService.addStateListener(this)
         audioManager?.registerAudioDeviceCallback(audioDeviceCallback, mainHandler)
+        registerUiNetworkCallback()
         refreshMicrophoneList()
         applyStatus(StreamForegroundService.currentStatus())
     }
@@ -233,15 +275,50 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
     override fun onResume() {
         super.onResume()
         refreshBatteryOptimizationButton()
-        updatePairedPcUi()
-        maybeAutoLocatePairedDesktop()
+        updateManualModeUi()
+        renderPairedComputers()
+        if (!currentStatus.isStreaming && !prefs.manualModeEnabled && prefs.pairedComputers.isNotEmpty()) {
+            probePairedComputers(force = true)
+            mainHandler.removeCallbacks(probeRunnable)
+            mainHandler.postDelayed(probeRunnable, 4_500L)
+        }
+    }
+
+    override fun onPause() {
+        mainHandler.removeCallbacks(probeRunnable)
+        super.onPause()
     }
 
     override fun onStop() {
+        unregisterUiNetworkCallback()
         audioManager?.unregisterAudioDeviceCallback(audioDeviceCallback)
         StreamForegroundService.removeStateListener(this)
         mainHandler.removeCallbacks(uptimeRunnable)
+        mainHandler.removeCallbacks(probeRunnable)
         super.onStop()
+    }
+
+    private fun registerUiNetworkCallback() {
+        unregisterUiNetworkCallback()
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                mainHandler.post {
+                    if (!currentStatus.isStreaming && !prefs.manualModeEnabled && prefs.pairedComputers.isNotEmpty()) {
+                        probePairedComputers(force = true)
+                    }
+                }
+            }
+        }
+        networkCallback = cb
+        runCatching { cm.registerNetworkCallback(NetworkRequest.Builder().build(), cb) }
+    }
+
+    private fun unregisterUiNetworkCallback() {
+        val cb = networkCallback ?: return
+        networkCallback = null
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        runCatching { cm.unregisterNetworkCallback(cb) }
     }
 
     override fun onDestroy() {
@@ -281,18 +358,17 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
         containerHome = findViewById(R.id.containerHome)
         containerAdvanced = findViewById(R.id.containerAdvanced)
 
-        btnDiscover = findViewById(R.id.btnDiscover)
         btnScanQr = findViewById(R.id.btnScanQr)
         progressDiscover = findViewById(R.id.progressDiscover)
-        layoutPairedPc = findViewById(R.id.layoutPairedPc)
-        tvPairedPcInfo = findViewById(R.id.tvPairedPcInfo)
-        btnUnpairPc = findViewById(R.id.btnUnpairPc)
+        tvManualModeBanner = findViewById(R.id.tvManualModeBanner)
+        tvNoPairedComputers = findViewById(R.id.tvNoPairedComputers)
+        containerPairedComputers = findViewById(R.id.containerPairedComputers)
+
+        swManualMode = findViewById(R.id.swManualMode)
+        layoutManualFields = findViewById(R.id.layoutManualFields)
         tilTargetIp = findViewById(R.id.tilTargetIp)
         etTargetIp = findViewById(R.id.etTargetIp)
         etPort = findViewById(R.id.etPort)
-        tvDiscoveredLabel = findViewById(R.id.tvDiscoveredLabel)
-        chipGroupDesktops = findViewById(R.id.chipGroupDesktops)
-
         swSecureMode = findViewById(R.id.swSecureMode)
         etPairCode = findViewById(R.id.etPairCode)
         btnRegenerateCode = findViewById(R.id.btnRegenerateCode)
@@ -372,13 +448,15 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
         etPort.setText(prefs.port.toString())
         swSecureMode.isChecked = prefs.secureMode
         etPairCode.setText(prefs.pairCode)
+        swManualMode.isChecked = prefs.manualModeEnabled
         selectDurationChip(prefs.packetDurationMs)
         chipGroupChannels.check(if (prefs.channels == 2) R.id.chipStereo else R.id.chipMono)
         swAutoGain.isChecked = prefs.autoGain
         swEchoCancel.isChecked = prefs.echoCancel
         swNoiseSuppress.isChecked = prefs.noiseSuppress
         hydrating = false
-        updatePairedPcUi()
+        updateManualModeUi()
+        renderPairedComputers()
         updateCodecUi()
         updateSecurityHint()
         updateTuningPreview()
@@ -434,10 +512,14 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
             }
         }
 
-        btnDiscover.setOnClickListener { discoverDesktops() }
-        btnUnpairPc.setOnClickListener {
-            prefs.clearPairing()
-            updatePairedPcUi()
+        swManualMode.setOnCheckedChangeListener { _, checked ->
+            if (hydrating) return@setOnCheckedChangeListener
+            prefs.manualModeEnabled = checked
+            updateManualModeUi()
+            renderPairedComputers()
+            if (!checked && !currentStatus.isStreaming && prefs.pairedComputers.isNotEmpty()) {
+                probePairedComputers(force = true)
+            }
         }
         chipGroupCodec.setOnCheckedStateChangeListener { _, _ ->
             if (hydrating) return@setOnCheckedStateChangeListener
@@ -538,7 +620,7 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
         }
     }
 
-    private fun readConfigFromUi(): StreamForegroundService.StreamConfig {
+    private fun readManualConfigFromUi(): StreamForegroundService.StreamConfig {
         val port = etPort.text?.toString()?.trim()?.toIntOrNull() ?: 0
         return StreamForegroundService.StreamConfig(
             targetIp = etTargetIp.text?.toString()?.trim().orEmpty(),
@@ -553,42 +635,112 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
             inputDeviceId = prefs.inputDeviceId,
             codec = selectedCodec(),
             opusBitrateKbps = selectedOpusBitrateKbps(),
-            pairedHostId = prefs.pairedHostId,
-            pairedHostName = prefs.pairedHostName,
         )
     }
 
     private fun startStreaming() {
-        val config = readConfigFromUi()
-        val errorCode = config.validateErrorCode()
-        if (errorCode != null) {
-            showError(localizedValidationError(errorCode))
+        prefs.packetDurationMs = selectedDurationMs()
+        prefs.channels = selectedChannels()
+        prefs.autoGain = swAutoGain.isChecked
+        prefs.echoCancel = swEchoCancel.isChecked
+        prefs.noiseSuppress = swNoiseSuppress.isChecked
+        prefs.codec = selectedCodec()
+        prefs.opusBitrateKbps = selectedOpusBitrateKbps()
+
+        if (prefs.manualModeEnabled) {
+            val config = readManualConfigFromUi()
+            val errorCode = config.validateErrorCode()
+            if (errorCode != null) {
+                showError(localizedValidationError(errorCode))
+                return
+            }
+            clearError()
+            prefs.targetIp = config.targetIp
+            prefs.port = config.port
+            prefs.secureMode = config.secureMode
+            prefs.pairCode = config.pairCode
+
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                pendingStartConfig = config
+                pendingAutoStartExplicitId = null
+                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                return
+            }
+            maybeRequestNotificationPermission()
+            launchNativeStream(config)
+            return
+        }
+
+        val paired = prefs.pairedComputers
+        if (paired.isEmpty()) {
+            showError(getString(R.string.err_no_paired_computers))
             return
         }
 
         clearError()
-        prefs.targetIp = config.targetIp
-        prefs.port = config.port
-        prefs.secureMode = config.secureMode
-        prefs.pairCode = config.pairCode
-        prefs.packetDurationMs = config.packetDurationMs
-        prefs.channels = config.channels
-        prefs.autoGain = config.autoGain
-        prefs.echoCancel = config.echoCancel
-        prefs.noiseSuppress = config.noiseSuppress
-        prefs.codec = config.codec
-        prefs.opusBitrateKbps = config.opusBitrateKbps
-
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
-            PackageManager.PERMISSION_GRANTED
+        when (
+            val resolution = PairedComputerStore.resolveTarget(
+                paired = paired,
+                onlineByHostId = onlineDesktops,
+                preferredHostId = prefs.preferredHostId,
+                explicitHostId = selectedHostId,
+            )
         ) {
-            pendingStartConfig = config
-            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-            return
-        }
+            is TargetResolution.MultipleOnlineNoPreferred -> {
+                showError(getString(R.string.err_multiple_pcs_online_fmt, resolution.online.size))
+                return
+            }
 
-        maybeRequestNotificationPermission()
-        launchNativeStream(config)
+            is TargetResolution.Resolved -> {
+                val pc = resolution.computer
+                val config = StreamForegroundService.StreamConfig(
+                    targetIp = resolution.liveIp,
+                    port = pc.port,
+                    secureMode = pc.secureMode,
+                    pairCode = pc.pairCode,
+                    packetDurationMs = prefs.packetDurationMs,
+                    channels = prefs.channels,
+                    autoGain = prefs.autoGain,
+                    echoCancel = prefs.echoCancel,
+                    noiseSuppress = prefs.noiseSuppress,
+                    inputDeviceId = prefs.inputDeviceId,
+                    codec = prefs.codec,
+                    opusBitrateKbps = prefs.opusBitrateKbps,
+                    pairedHostId = pc.hostId,
+                    pairedHostName = pc.name,
+                )
+                if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
+                    PackageManager.PERMISSION_GRANTED
+                ) {
+                    pendingStartConfig = config
+                    pendingAutoStartExplicitId = null
+                    micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    return
+                }
+                maybeRequestNotificationPermission()
+                launchNativeStream(config)
+            }
+
+            TargetResolution.NoneOnline -> {
+                // Do one fresh probe via the foreground service in case a paired PC just came online.
+                if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
+                    PackageManager.PERMISSION_GRANTED
+                ) {
+                    pendingStartConfig = null
+                    pendingAutoStartExplicitId = selectedHostId
+                    micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    return
+                }
+                maybeRequestNotificationPermission()
+                launchAutoPairedStream(selectedHostId)
+            }
+
+            TargetResolution.NoPairedComputers -> {
+                showError(getString(R.string.err_no_paired_computers))
+            }
+        }
     }
 
     private fun maybeRequestNotificationPermission() {
@@ -655,83 +807,196 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
         }
     }
 
-    private fun discoverDesktops() {
-        if (discovering) return
-        val port = etPort.text?.toString()?.trim()?.toIntOrNull()
-        if (port == null || port !in 1..65534) {
-            showError(getString(R.string.err_invalid_port_range))
+    private fun launchAutoPairedStream(explicitHostId: String) {
+        try {
+            StreamForegroundService.startAutoPairedStream(this, explicitHostId)
+        } catch (error: Exception) {
+            val message = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                error is ForegroundServiceStartNotAllowedException
+            ) {
+                getString(R.string.err_fgs_blocked)
+            } else {
+                getString(R.string.err_start_failed_fmt, error.message ?: getString(R.string.err_unknown))
+            }
+            showError(message)
+        }
+    }
+
+    private fun probePairedComputers(force: Boolean) {
+        if (currentStatus.isStreaming || autoProbing || prefs.manualModeEnabled) return
+        val paired = prefs.pairedComputers
+        if (paired.isEmpty()) {
+            onlineDesktops = emptyMap()
+            renderPairedComputers()
             return
         }
-
-        clearError()
-        discovering = true
-        btnDiscover.isEnabled = false
-        btnScanQr.isEnabled = false
+        val now = SystemClock.elapsedRealtime()
+        if (!force && lastAutoProbeMs != 0L && now - lastAutoProbeMs < 3_500L) return
+        lastAutoProbeMs = now
+        autoProbing = true
         progressDiscover.visibility = View.VISIBLE
-        tvDiscoveredLabel.visibility = View.GONE
-        chipGroupDesktops.removeAllViews()
-        tvStatusMessage.text = getString(R.string.status_scanning)
+        val deviceName = friendlyDeviceName()
 
-        val lastKnownIp = etTargetIp.text?.toString()?.trim()
         discoveryExecutor.execute {
-            val result = runCatching {
-                DesktopDiscovery.discoverOnLan(
-                    audioPort = port,
-                    deviceName = friendlyDeviceName(),
-                    lastKnownIp = lastKnownIp,
+            val found = runCatching {
+                DesktopDiscovery.probePairedDesktops(
+                    computers = paired,
+                    deviceName = deviceName,
+                    timeoutMs = 900,
                 )
+            }.getOrDefault(emptyMap())
+            for ((hostId, desktop) in found) {
+                prefs.updatePairedComputerAddress(hostId, desktop.ip, desktop.port, desktop.name)
             }
             mainHandler.post {
-                discovering = false
-                btnDiscover.isEnabled = !currentStatus.isStreaming
-                btnScanQr.isEnabled = !currentStatus.isStreaming
+                autoProbing = false
                 progressDiscover.visibility = View.GONE
-                result.onSuccess { desktops ->
-                    renderDiscoveredDesktops(desktops)
-                    tvStatusMessage.text = if (desktops.isEmpty()) {
-                        getString(R.string.status_no_desktop)
-                    } else {
-                        getString(R.string.status_found_desktops_fmt, desktops.size)
-                    }
-                }.onFailure { err ->
-                    showError(getString(R.string.err_discovery_failed_fmt, err.message ?: err.toString()))
-                }
+                onlineDesktops = found
+                renderPairedComputers()
             }
         }
     }
 
-    private fun renderDiscoveredDesktops(desktops: List<DesktopDiscovery.DiscoveredDesktop>) {
-        chipGroupDesktops.removeAllViews()
-        if (desktops.isEmpty()) {
-            tvDiscoveredLabel.visibility = View.GONE
+    private fun renderPairedComputers() {
+        containerPairedComputers.removeAllViews()
+        val paired = prefs.pairedComputers
+        val preferredId = prefs.preferredHostId
+        val streaming = currentStatus.isStreaming
+        val density = resources.displayMetrics.density
+        fun dp(value: Int): Int = (value * density).roundToInt()
+
+        tvNoPairedComputers.visibility = if (paired.isEmpty()) View.VISIBLE else View.GONE
+        if (paired.isEmpty()) {
+            selectedHostId = ""
             return
         }
-        tvDiscoveredLabel.visibility = View.VISIBLE
-        for (desktop in desktops) {
-            val chip = Chip(this).apply {
-                text = "${desktop.name} (${desktop.ip}:${desktop.port})"
-                isClickable = true
-                setChipIconResource(R.drawable.ic_stat_mic)
-                chipIconTint = ColorStateList.valueOf(ContextCompat.getColor(this@MainActivity, R.color.brand_primary))
-                setOnClickListener {
-                    hydrating = true
-                    etTargetIp.setText(desktop.ip)
-                    etPort.setText(desktop.port.toString())
-                    swSecureMode.isChecked = desktop.secureRequired
-                    hydrating = false
-                    prefs.targetIp = desktop.ip
-                    prefs.port = desktop.port
-                    prefs.secureMode = desktop.secureRequired
-                    if (desktop.hostId.isNotEmpty()) {
-                        prefs.pairedHostId = desktop.hostId
-                        prefs.pairedHostName = desktop.name
+        if (selectedHostId.isNotEmpty() && paired.none { it.hostId == selectedHostId }) {
+            selectedHostId = ""
+        }
+
+        val sorted = paired.sortedWith(
+            compareByDescending<PairedComputer> { onlineDesktops.containsKey(it.hostId) }
+                .thenByDescending { it.hostId == preferredId }
+                .thenBy { it.name.lowercase() },
+        )
+
+        for (pc in sorted) {
+            val onlineInfo = onlineDesktops[pc.hostId]
+            val isOnline = onlineInfo != null
+            val isPreferred = pc.hostId == preferredId
+            val isSelected = pc.hostId == selectedHostId
+            val isConnectedNow = streaming && currentStatus.config?.pairedHostId == pc.hostId
+
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(12), dp(10), dp(8), dp(10))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply {
+                    topMargin = dp(6)
+                }
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(14).toFloat()
+                    setColor(
+                        ContextCompat.getColor(
+                            this@MainActivity,
+                            if (isConnectedNow || isSelected) R.color.chip_secure_bg else R.color.chip_neutral_bg,
+                        ),
+                    )
+                    if (isConnectedNow || isSelected) {
+                        setStroke(dp(1), ContextCompat.getColor(this@MainActivity, R.color.brand_primary))
                     }
-                    updatePairedPcUi()
-                    updateSecurityHint()
-                    updateEncryptionChip(desktop.secureRequired)
+                }
+                isClickable = !streaming
+                setOnClickListener {
+                    if (!streaming) {
+                        selectedHostId = if (selectedHostId == pc.hostId) "" else pc.hostId
+                        clearError()
+                        renderPairedComputers()
+                    }
                 }
             }
-            chipGroupDesktops.addView(chip)
+
+            val textCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+
+            val title = TextView(this).apply {
+                text = if (isPreferred) "★ ${pc.name}" else pc.name
+                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_primary))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+            }
+
+            val statusLabel = getString(if (isOnline) R.string.status_pc_online else R.string.status_pc_offline)
+            val subtitleText = buildString {
+                append(statusLabel)
+                if (isPreferred) {
+                    append(" • ")
+                    append(getString(R.string.label_preferred))
+                }
+            }
+            val subtitle = TextView(this).apply {
+                text = subtitleText
+                setTextColor(
+                    ContextCompat.getColor(
+                        this@MainActivity,
+                        if (isOnline) R.color.live_chip_fg else R.color.text_secondary,
+                    ),
+                )
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            }
+            textCol.addView(title)
+            textCol.addView(subtitle)
+
+            val btnPrefer = MaterialButton(
+                this,
+                null,
+                com.google.android.material.R.attr.materialButtonOutlinedStyle,
+            ).apply {
+                text = if (isPreferred) "★" else "☆"
+                contentDescription = getString(R.string.action_set_preferred)
+                minWidth = dp(40)
+                minimumWidth = dp(40)
+                minHeight = dp(36)
+                minimumHeight = dp(36)
+                setPadding(dp(8), 0, dp(8), 0)
+                isEnabled = !streaming
+                setOnClickListener {
+                    prefs.preferredHostId = if (isPreferred) "" else pc.hostId
+                    clearError()
+                    renderPairedComputers()
+                }
+            }
+
+            val btnRemove = MaterialButton(
+                this,
+                null,
+                com.google.android.material.R.attr.borderlessButtonStyle,
+            ).apply {
+                text = getString(R.string.action_unpair)
+                minWidth = dp(48)
+                minimumWidth = dp(48)
+                minHeight = dp(36)
+                minimumHeight = dp(36)
+                setPadding(dp(8), 0, dp(8), 0)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                isEnabled = !streaming
+                setOnClickListener {
+                    prefs.removePairedComputer(pc.hostId)
+                    if (selectedHostId == pc.hostId) selectedHostId = ""
+                    onlineDesktops = onlineDesktops - pc.hostId
+                    renderPairedComputers()
+                }
+            }
+
+            row.addView(textCol)
+            row.addView(btnPrefer)
+            row.addView(btnRemove)
+            containerPairedComputers.addView(row)
         }
     }
 
@@ -755,9 +1020,8 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
         }
 
         val editable = !streaming
-        btnDiscover.isEnabled = editable && !discovering
-        btnScanQr.isEnabled = editable && !discovering
-        btnUnpairPc.isEnabled = editable
+        btnScanQr.isEnabled = editable
+        swManualMode.isEnabled = editable
         setChipGroupEnabled(chipGroupCodec, editable)
         setChipGroupEnabled(chipGroupOpusBitrate, editable)
         tilMicInput.isEnabled = editable
@@ -774,7 +1038,7 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
         swEchoCancel.isEnabled = editable
         swNoiseSuppress.isEnabled = editable
 
-        btnToggleMute.isEnabled = streaming
+        btnToggleMute.isEnabled = streaming && !status.resolvingTarget
         if (streaming && muted) {
             btnToggleMute.text = getString(R.string.action_unmute)
             btnToggleMute.backgroundTintList =
@@ -826,7 +1090,13 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
             btnToggleStream.iconTint =
                 ColorStateList.valueOf(ContextCompat.getColor(this, R.color.stop_fg))
 
-            if (muted) {
+            if (status.resolvingTarget) {
+                chipLiveState.text = getString(R.string.chip_connecting)
+                chipLiveState.chipBackgroundColor =
+                    ColorStateList.valueOf(ContextCompat.getColor(this, R.color.chip_warn_bg))
+                chipLiveState.setTextColor(ContextCompat.getColor(this, R.color.chip_warn_fg))
+                tvStatusMessage.text = getString(R.string.status_connecting)
+            } else if (muted) {
                 chipLiveState.text = getString(R.string.chip_muted)
                 chipLiveState.chipBackgroundColor =
                     ColorStateList.valueOf(ContextCompat.getColor(this, R.color.chip_warn_bg))
@@ -838,16 +1108,20 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
                 chipLiveState.setTextColor(ContextCompat.getColor(this, R.color.live_chip_fg))
             }
 
-            val channelLabel = getString(
-                if ((cfg?.channels ?: selectedChannels()) == 1) R.string.label_mono else R.string.label_stereo,
-            )
-            val ms = cfg?.packetDurationMs ?: selectedDurationMs()
-            val ip = status.activeTargetIp.ifBlank { cfg?.targetIp ?: etTargetIp.text?.toString().orEmpty() }
-            val port = cfg?.port ?: prefs.port
-            tvStatusMessage.text = if (muted) {
-                getString(R.string.status_streaming_muted_fmt, ip, port, ms, channelLabel)
-            } else {
-                getString(R.string.status_streaming_fmt, ip, port, ms, channelLabel)
+            if (!status.resolvingTarget) {
+                val channelLabel = getString(
+                    if ((cfg?.channels ?: selectedChannels()) == 1) R.string.label_mono else R.string.label_stereo,
+                )
+                val ms = cfg?.packetDurationMs ?: selectedDurationMs()
+                val targetDisplay = status.targetName.ifBlank {
+                    status.activeTargetIp.ifBlank { cfg?.targetIp ?: etTargetIp.text?.toString().orEmpty() }
+                }
+                val port = cfg?.port ?: prefs.port
+                tvStatusMessage.text = if (muted) {
+                    getString(R.string.status_streaming_muted_fmt, targetDisplay, port, ms, channelLabel)
+                } else {
+                    getString(R.string.status_streaming_fmt, targetDisplay, port, ms, channelLabel)
+                }
             }
 
             tvSessionId.visibility = if (status.sessionId != 0L) View.VISIBLE else View.GONE
@@ -860,6 +1134,7 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
                 chipActiveMic.visibility = View.GONE
             }
 
+            mainHandler.removeCallbacks(probeRunnable)
             mainHandler.removeCallbacks(uptimeRunnable)
             mainHandler.post(uptimeRunnable)
         } else {
@@ -875,9 +1150,7 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
                 ColorStateList.valueOf(ContextCompat.getColor(this, R.color.chip_neutral_bg))
             chipLiveState.setTextColor(ContextCompat.getColor(this, R.color.brand_primary))
 
-            if (!discovering) {
-                tvStatusMessage.text = getString(R.string.status_ready)
-            }
+            tvStatusMessage.text = getString(R.string.status_ready)
             tvSessionId.visibility = View.GONE
             chipActiveMic.visibility = View.GONE
             chipActiveCodec.visibility = View.GONE
@@ -886,9 +1159,10 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
         }
 
         chipPacketsSent.text = getString(R.string.chip_packets_fmt, status.packetsSent)
-        updateEncryptionChip(swSecureMode.isChecked)
+        updateEncryptionChip(cfg?.secureMode ?: swSecureMode.isChecked)
         updateSecurityHint()
         updateTuningPreview()
+        renderPairedComputers()
 
         if (!status.lastError.isNullOrBlank()) {
             showError(status.lastError)
@@ -970,61 +1244,10 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
         )
     }
 
-    private fun updatePairedPcUi(foundIp: String? = null) {
-        val hostId = prefs.pairedHostId
-        if (hostId.isBlank()) {
-            layoutPairedPc.visibility = View.GONE
-            return
-        }
-        val name = prefs.pairedHostName.ifBlank { "micOwireless Desktop" }
-        val ip = foundIp ?: prefs.targetIp
-        layoutPairedPc.visibility = View.VISIBLE
-        tvPairedPcInfo.text = if (foundIp != null) {
-            getString(R.string.paired_pc_found_fmt, name, ip)
-        } else {
-            getString(R.string.paired_pc_fmt, name, ip)
-        }
-    }
-
-    private fun maybeAutoLocatePairedDesktop() {
-        if (currentStatus.isStreaming || discovering || autoProbing) return
-        val hostId = prefs.pairedHostId
-        if (hostId.isBlank()) return
-        val now = SystemClock.elapsedRealtime()
-        if (lastAutoProbeMs != 0L && now - lastAutoProbeMs < 4_000L) return
-        lastAutoProbeMs = now
-
-        val port = prefs.port
-        val pairCode = prefs.pairCode
-        val secure = prefs.secureMode
-        val lastIp = prefs.targetIp
-        val deviceName = friendlyDeviceName()
-        autoProbing = true
-        discoveryExecutor.execute {
-            val found = runCatching {
-                DesktopDiscovery.findPairedDesktop(
-                    audioPort = port,
-                    pairedHostId = hostId,
-                    pairCode = pairCode,
-                    secureMode = secure,
-                    lastKnownIp = lastIp,
-                    deviceName = deviceName,
-                    timeoutMs = 900,
-                )
-            }.getOrNull()
-            mainHandler.post {
-                autoProbing = false
-                if (found != null && !currentStatus.isStreaming && prefs.pairedHostId == hostId) {
-                    prefs.targetIp = found.ip
-                    prefs.port = found.port
-                    hydrating = true
-                    etTargetIp.setText(found.ip)
-                    etPort.setText(found.port.toString())
-                    hydrating = false
-                    updatePairedPcUi(found.ip)
-                }
-            }
-        }
+    private fun updateManualModeUi() {
+        val manual = prefs.manualModeEnabled
+        layoutManualFields.visibility = if (manual) View.VISIBLE else View.GONE
+        tvManualModeBanner.visibility = if (manual) View.VISIBLE else View.GONE
     }
 
     private fun updateCodecUi() {

@@ -1297,24 +1297,14 @@ function App() {
             </div>
 
             <div className="pair-summary-row">
+              {hostInfo.hostName ? (
+                <span className="chip">
+                  {t.pcNameChip}: {hostInfo.hostName}
+                </span>
+              ) : null}
               <span className="chip">
                 {secureMode ? t.encrypted : t.unencrypted}
               </span>
-              <span className="chip code-chip">{pairCode}</span>
-              <span className="chip">
-                {qrIp || "—"}:{Number.isFinite(parsedPort) ? parsedPort : "-"}
-              </span>
-              <button type="button" className="link-btn" onClick={() => void handleCopyPairCode()}>
-                {copiedCode ? t.copied : t.copyPairCode}
-              </button>
-              <button
-                type="button"
-                className="link-btn"
-                onClick={() => setPairCode(generatePairCode())}
-                disabled={status.running}
-              >
-                {t.regenerate}
-              </button>
             </div>
 
             {showQr ? (
@@ -1470,46 +1460,67 @@ function App() {
           </section>
 
           <section className="glass-card">
-            <h2>{t.securityTitle}</h2>
-            <label htmlFor="udp-port">{t.udpPortLabel}</label>
-            <input
-              id="udp-port"
-              value={port}
-              onChange={(event) => setPort(event.currentTarget.value)}
-              placeholder="49000"
-              inputMode="numeric"
-              disabled={status.running}
-            />
-            <small style={{ marginBottom: 10 }}>
-              {t.discoveryPortHint} <b>{Number.isFinite(discoveryPort) ? discoveryPort : "-"}</b>.
-            </small>
+            <h2>{t.manualSectionTitle}</h2>
+            <small>{t.manualSectionHint}</small>
+            <details className="fw-details">
+              <summary>{t.manualOpenSummary}</summary>
+              <div style={{ marginTop: 12 }}>
+                <div className="chip-row" style={{ marginBottom: 12 }}>
+                  {networkInterfaces.length > 0 ? (
+                    networkInterfaces.map((iface) => (
+                      <span key={`manual-${iface.name}-${iface.ip}`} className="chip">
+                        {iface.name} [{iface.ip}]
+                      </span>
+                    ))
+                  ) : (
+                    <small>{t.qrNoLanIp}</small>
+                  )}
+                </div>
 
-            <label className="switch-row">
-              <input
-                type="checkbox"
-                checked={secureMode}
-                onChange={(event) => setSecureMode(event.currentTarget.checked)}
-                disabled={status.running}
-              />
-              {t.secureModeLabel}
-            </label>
-            <label htmlFor="pair-code">{t.pairCodeLabel}</label>
-            <div className="pair-row">
-              <input
-                id="pair-code"
-                value={pairCode}
-                onChange={(event) => setPairCode(event.currentTarget.value)}
-                disabled={status.running}
-              />
-              <button
-                type="button"
-                onClick={() => setPairCode(generatePairCode())}
-                disabled={status.running}
-              >
-                {t.regenerate}
-              </button>
-            </div>
-            <small>{t.pairCodeHint}</small>
+                <label htmlFor="udp-port">{t.udpPortLabel}</label>
+                <input
+                  id="udp-port"
+                  value={port}
+                  onChange={(event) => setPort(event.currentTarget.value)}
+                  placeholder="49000"
+                  inputMode="numeric"
+                  disabled={status.running}
+                />
+                <small style={{ marginBottom: 10 }}>
+                  {t.discoveryPortHint} <b>{Number.isFinite(discoveryPort) ? discoveryPort : "-"}</b>.
+                </small>
+
+                <label className="switch-row">
+                  <input
+                    type="checkbox"
+                    checked={secureMode}
+                    onChange={(event) => setSecureMode(event.currentTarget.checked)}
+                    disabled={status.running}
+                  />
+                  {t.secureModeLabel}
+                </label>
+                <label htmlFor="pair-code">{t.pairCodeLabel}</label>
+                <div className="pair-row">
+                  <input
+                    id="pair-code"
+                    value={pairCode}
+                    onChange={(event) => setPairCode(event.currentTarget.value)}
+                    disabled={status.running}
+                  />
+                  <button type="button" onClick={() => void handleCopyPairCode()}>
+                    {copiedCode ? t.copied : t.copyPairCode}
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPairCode(generatePairCode())}
+                  disabled={status.running}
+                >
+                  {t.regenerate}
+                </button>
+                <small>{t.pairCodeHint}</small>
+              </div>
+            </details>
           </section>
 
           <section className="glass-card">

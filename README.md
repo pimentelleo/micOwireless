@@ -21,8 +21,10 @@ Open-source wireless microphone system inspired by WoMIC, featuring native Kotli
 
 - **Two apps working together:** Android (microphone sender, 100% native Kotlin) + Windows (audio receiver, Rust + Tauri v2 + React).
 - **Opus & PCM16 codecs:** Low-bandwidth `Opus` (32 / 64 / 96 / 128 kbps) via native Android `MediaCodec` and pure-Rust `rusty-opus` decoder with PLC (automatic fallback to `PCM16` on Android 9).
-- **Pair once, reconnect on any network:** Identity-based pairing (`host_id` + HMAC-SHA256 authenticated UDP discovery across all IPv4 interfaces) automatically reconnects over Wi-Fi, USB Tethering, or Android Wi-Fi Hotspot — no ADB or separate USB mode needed.
+- **Paired Computers (WhatsApp-style multi-PC):** Pair one or more PCs via QR Code (`host_id` + HMAC-SHA256 authenticated multi-interface discovery). No IP or Discover button on the home screen — Android automatically connects to whichever paired PC is online (across Wi-Fi, USB Tethering, or Android Wi-Fi Hotspot), and refuses to guess if 2+ paired PCs are online unless you picked a **Preferred (★)** computer.
+- **Smart Quick Settings Tile:** 1-tap start/stop from the Android Quick Settings shade that automatically connects to the online (or preferred) paired computer.
 - **Desktop Network Interface selection:** Pin the receiver to a specific interface (`Interface [IP]`) to bypass corporate full-tunnel VPNs, or leave on **Automatic**.
+- **Hidden Manual Connection:** Manual IP/Port/Pair Code configuration is tucked away under Android **Advanced** and Desktop **Settings** for special cases (e.g. VPN/Tailscale or devices without a camera).
 - **End-to-end encryption:** Optional `ChaCha20-Poly1305` AEAD using a persisted pairing code (or instant **QR Code pairing**).
 - **Product polish:**
   - Persistent settings, single-instance guard, system tray, minimize-to-tray, and Windows autostart.
@@ -60,8 +62,8 @@ To route phone audio into Discord, Meet, Zoom, Teams, or OBS without speaker fee
 ### Pairing & streaming
 
 1. On Desktop, optionally choose a **Network Interface** (`Interface [IP]`) if you use a corporate VPN or multiple adapters, then click **Start Receiver**.
-2. Click **Show QR Code** on Desktop and tap **Scan QR** on Android (or tap **Discover**). This pairs your PC identity (`host_id`) and pairing code.
-3. Tap **Start Streaming**. After pairing once, Android automatically rediscovers your PC whenever the IP changes — whether over Wi-Fi, **USB Tethering**, or **Wi-Fi Hotspot**.
+2. Click **Show QR Code** on Desktop and tap **Pair PC (QR)** inside **Paired Computers** on Android. Repeat on any additional PCs you use (e.g. Home + Work).
+3. Tap **Start Streaming** (or tap the **micOwireless Quick Settings Tile**). Android naturally finds your online paired PC across Wi-Fi, **USB Tethering**, or **Wi-Fi Hotspot** — and if multiple paired PCs are online at once, it connects only to the one you selected or marked as **Preferred (★)**.
 4. In Discord / OBS / Meet, select **CABLE Output** (or your virtual cable output) as your microphone input.
 
 ## Repository layout & docs

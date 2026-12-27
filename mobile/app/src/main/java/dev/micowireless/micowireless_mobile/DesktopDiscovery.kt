@@ -253,7 +253,7 @@ object DesktopDiscovery {
         }
 
         val trimmedCode = pairCode.trim()
-        val requireProof = secureMode || trimmedCode.length >= 6
+        val requireProof = secureMode
         val nonce = Mow2Protocol.generateNonceHex()
         val request = buildRequestPayload(
             deviceName = deviceName,
@@ -313,6 +313,106 @@ object DesktopDiscovery {
         }
 
         return null
+    }
+
+    fun probePairedDesktops(
+        computers: List<PairedComputer>,
+        deviceName: String? = null,
+        timeoutMs: Int = 900,
+    ): Map<String, DiscoveredDesktop> {
+        if (computers.isEmpty()) {
+            return emptyMap()
+        }
+        val byHostId = LinkedHashMap<String, PairedComputer>()
+        for (pc in computers) {
+            val id = pc.hostId.trim().lowercase()
+            if (id.isNotEmpty() && pc.port in 1..65534) {
+                byHostId[id] = pc.copy(hostId = id)
+            }
+        }
+        if (byHostId.isEmpty()) {
+            return emptyMap()
+        }
+
+        val discoveryPorts = byHostId.values
+            .map { it.port + DISCOVERY_PORT_OFFSET }
+            .distinct()
+        val targets = LinkedHashMap<String, InetAddress>()
+        for (pc in byHostId.values) {
+            val ip = pc.lastKnownIp.trim()
+            if (ip.isNotEmpty() && StreamForegroundService.StreamConfig.isValidIpv4(ip)) {
+                runCatching { InetAddress.getByName(ip) }.getOrNull()?.let { addr ->
+                    addr.hostAddress?.let { targets[it] = addr }
+                }
+            }
+        }
+        for (addr in collectProbeTargets(null)) {
+            addr.hostAddress?.let { key ->
+                if (!targets.containsKey(key)) {
+                    targets[key] = addr
+                }
+            }
+        }
+
+        val nonce = Mow2Protocol.generateNonceHex()
+        val request = buildRequestPayload(
+            deviceName = deviceName,
+            targetHostId = null,
+            nonce = nonce,
+        )
+        val online = LinkedHashMap<String, DiscoveredDesktop>()
+        val socket = DatagramSocket()
+        try {
+            socket.broadcast = true
+            socket.soTimeout = 150
+
+            fun sendAll() {
+                for (target in targets.values) {
+                    for (dPort in discoveryPorts) {
+                        runCatching {
+                            socket.send(DatagramPacket(request, request.size, target, dPort))
+                        }
+                    }
+                }
+            }
+
+            sendAll()
+            val buffer = ByteArray(MAX_RESPONSE_BYTES)
+            val startNs = System.nanoTime()
+            val deadlineNs = startNs + timeoutMs * 1_000_000L
+            var resent = false
+            while (System.nanoTime() < deadlineNs && online.size < byHostId.size) {
+                if (!resent && System.nanoTime() - startNs >= 300_000_000L) {
+                    resent = true
+                    sendAll()
+                }
+                val packet = DatagramPacket(buffer, buffer.size)
+                try {
+                    socket.receive(packet)
+                    val text = String(packet.data, packet.offset, packet.length, Charsets.UTF_8)
+                    val sourceIp = packet.address?.hostAddress ?: continue
+                    val desktop = parseResponse(text, sourceIp) ?: continue
+                    val pc = byHostId[desktop.hostId] ?: continue
+                    if (pc.secureMode) {
+                        val trimmedCode = pc.pairCode.trim()
+                        if (trimmedCode.length < 6 || desktop.proof.isEmpty()) continue
+                        val expected = Mow2Protocol.computeDiscoveryProof(
+                            pairCode = trimmedCode,
+                            hostId = pc.hostId,
+                            port = desktop.port,
+                            nonce = nonce,
+                        )
+                        if (!Mow2Protocol.constantTimeEquals(desktop.proof, expected)) continue
+                    }
+                    online[pc.hostId] = desktop
+                } catch (_: SocketTimeoutException) {
+                    // Continue waiting until deadline.
+                }
+            }
+        } finally {
+            socket.close()
+        }
+        return online
     }
 
     private fun extractJsonString(json: String, key: String): String? {
