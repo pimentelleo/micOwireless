@@ -34,6 +34,17 @@ class PairingQrTest {
         assertEquals("", insecure.pairCode)
         assertFalse(insecure.secureMode)
 
+        val identityOnly = PairingQr.parse(
+            "micowireless://pair?id=0123456789ABCDEF0123456789ABCDEF&name=Studio+PC&port=49000&code=ABCD2345&secure=1",
+        )
+        assertNotNull(identityOnly)
+        assertEquals("", identityOnly!!.ip)
+        assertEquals("0123456789abcdef0123456789abcdef", identityOnly.hostId)
+        assertEquals("Studio PC", identityOnly.hostName)
+        assertEquals(49000, identityOnly.port)
+        assertEquals("ABCD2345", identityOnly.pairCode)
+        assertTrue(identityOnly.secureMode)
+
         val encoded = PairingQr.parse("micowireless://pair?ip=192.168.0.10&port=49000&code=AB%2B12345&secure=true")
         assertNotNull(encoded)
         assertEquals("AB+12345", encoded!!.pairCode)
@@ -45,6 +56,7 @@ class PairingQrTest {
         assertNull(PairingQr.parse("https://example.com?ip=192.168.1.1&port=49000&code=ABCDEF12&secure=1"))
         assertNull(PairingQr.parse("micowireless://other?ip=192.168.1.1&port=49000&code=ABCDEF12&secure=1"))
         assertNull(PairingQr.parse("micowireless://pair?ip=999.1.1.1&port=49000&code=ABCDEF12&secure=1"))
+        assertNull(PairingQr.parse("micowireless://pair?port=49000&code=ABCDEF12&secure=1"))
         assertNull(PairingQr.parse("micowireless://pair?ip=192.168.1.1&port=65535&code=ABCDEF12&secure=1"))
         assertNull(PairingQr.parse("micowireless://pair?ip=192.168.1.1&port=49000&code=12345&secure=1"))
         assertNull(PairingQr.parse("not a uri at all"))

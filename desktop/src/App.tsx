@@ -154,7 +154,6 @@ function App() {
   const [selectedInterface, setSelectedInterface] = useState("");
   const [hostInfo, setHostInfo] = useState<HostInfo>({ hostId: "", hostName: "" });
   const [refreshingInterfaces, setRefreshingInterfaces] = useState(false);
-  const [qrIp, setQrIp] = useState("");
   const [showQr, setShowQr] = useState(false);
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
@@ -191,18 +190,6 @@ function App() {
   const autoStartTriggered = useRef(false);
 
   const t = useMemo(() => getTranslations(language), [language]);
-
-  const lanIps = useMemo(() => {
-    const seen = new Set<string>();
-    const list: string[] = [];
-    for (const iface of networkInterfaces) {
-      if (!seen.has(iface.ip)) {
-        seen.add(iface.ip);
-        list.push(iface.ip);
-      }
-    }
-    return list;
-  }, [networkInterfaces]);
 
   const selectedInterfaceInfo = useMemo(() => {
     if (!selectedInterface) return null;
@@ -251,46 +238,20 @@ function App() {
     [parsedMaxBufferMs],
   );
 
-  // Pick a sensible LAN IP for QR generation (locked to chosen interface when pinned)
+  // Render identity-based QR code whenever QR modal is open (no IP dependency)
   useEffect(() => {
-    if (selectedInterfaceInfo) {
-      if (qrIp !== selectedInterfaceInfo.ip) {
-        setQrIp(selectedInterfaceInfo.ip);
-      }
-      return;
-    }
-    if (lanIps.length === 0) {
-      setQrIp("");
-      return;
-    }
-    if (!qrIp || !lanIps.includes(qrIp)) {
-      const preferred =
-        lanIps.find((ip) => ip.startsWith("192.168.")) ??
-        lanIps.find((ip) => ip.startsWith("10.")) ??
-        lanIps[0];
-      setQrIp(preferred);
-    }
-  }, [lanIps, qrIp, selectedInterfaceInfo]);
-
-  // Render QR code data URL whenever QR modal is open or payload changes
-  useEffect(() => {
-    if (!showQr || !qrIp || !Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65534) {
+    if (!showQr || !hostInfo.hostId || !Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65534) {
       setQrDataUrl(null);
       return;
     }
     let cancelled = false;
     const params = new URLSearchParams({
-      ip: qrIp,
+      id: hostInfo.hostId,
+      name: hostInfo.hostName || "micOwireless Desktop",
       port: String(parsedPort),
       code: pairCode.trim(),
       secure: secureMode ? "1" : "0",
     });
-    if (hostInfo.hostId) {
-      params.set("id", hostInfo.hostId);
-    }
-    if (hostInfo.hostName) {
-      params.set("name", hostInfo.hostName);
-    }
     const uri = `micowireless://pair?${params.toString()}`;
     void QRCode.toDataURL(uri, {
       width: 240,
@@ -310,7 +271,7 @@ function App() {
     return () => {
       cancelled = true;
     };
-  }, [showQr, qrIp, parsedPort, pairCode, secureMode, hostInfo]);
+  }, [showQr, parsedPort, pairCode, secureMode, hostInfo]);
 
   const selectedDeviceLabel = useMemo(() => {
     if (!selectedDevice) {
@@ -1309,26 +1270,10 @@ function App() {
 
             {showQr ? (
               <div className="qr-panel">
-                {!selectedInterfaceInfo && lanIps.length > 1 ? (
-                  <div style={{ width: "100%", maxWidth: 260 }}>
-                    <label htmlFor="qr-ip-select">{t.qrIpLabel}</label>
-                    <select
-                      id="qr-ip-select"
-                      value={qrIp}
-                      onChange={(event) => setQrIp(event.currentTarget.value)}
-                    >
-                      {lanIps.map((ip) => (
-                        <option key={ip} value={ip}>
-                          {ip}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                ) : null}
                 {qrDataUrl ? (
                   <img className="qr-image" src={qrDataUrl} alt="micOwireless pairing QR code" />
                 ) : (
-                  <small>{t.qrNoLanIp}</small>
+                  <small>{t.errInvalidPort}</small>
                 )}
               </div>
             ) : null}

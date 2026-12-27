@@ -48,7 +48,6 @@ export type Translation = {
   pcNameChip: string;
   showQr: string;
   hideQr: string;
-  qrIpLabel: string;
   qrNoLanIp: string;
   copyPairCode: string;
   copied: string;
@@ -224,7 +223,6 @@ const en: Translation = {
   pcNameChip: "Computer",
   showQr: "Show QR Code",
   hideQr: "Hide QR Code",
-  qrIpLabel: "Network IP for QR",
   qrNoLanIp: "No LAN IPv4 detected. Connect PC and phone to the same Wi-Fi.",
   copyPairCode: "Copy Code",
   copied: "Copied!",
@@ -424,7 +422,6 @@ const ptBR: Translation = {
   pcNameChip: "Computador",
   showQr: "Mostrar QR Code",
   hideQr: "Ocultar QR Code",
-  qrIpLabel: "IP de rede para o QR",
   qrNoLanIp: "Nenhum IPv4 de rede local detectado. Conecte PC e celular no mesmo Wi-Fi.",
   copyPairCode: "Copiar",
   copied: "Copiado!",

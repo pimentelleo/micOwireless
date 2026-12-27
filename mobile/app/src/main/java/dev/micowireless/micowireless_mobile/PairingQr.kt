@@ -34,8 +34,11 @@ object PairingQr {
             params[decodedKey] = decodedVal
         }
 
+        val hostId = params["id"]?.trim()?.lowercase().orEmpty()
+        val hostName = params["name"]?.trim()?.take(64).orEmpty()
         val ip = params["ip"]?.trim().orEmpty()
-        if (!StreamForegroundService.StreamConfig.isValidIpv4(ip)) return null
+        if (ip.isNotEmpty() && !StreamForegroundService.StreamConfig.isValidIpv4(ip)) return null
+        if (hostId.isEmpty() && ip.isEmpty()) return null
 
         val port = params["port"]?.trim()?.toIntOrNull() ?: return null
         if (port !in 1..65534) return null
@@ -49,9 +52,6 @@ object PairingQr {
 
         val code = params["code"]?.trim().orEmpty()
         if (secureMode && code.length < 6) return null
-
-        val hostId = params["id"]?.trim()?.lowercase().orEmpty()
-        val hostName = params["name"]?.trim()?.take(64).orEmpty()
 
         return PairingPayload(
             ip = ip,
