@@ -9,8 +9,15 @@
     <string name="theme_auto">Auto</string>
     <string name="theme_light">Light</string>
     <string name="theme_dark">Dark</string>
-    <string name="tab_home">Home</string>
-    <string name="tab_advanced">Advanced</string>
+    <string name="tab_home">Studio</string>
+    <string name="tab_advanced">Settings</string>
+    <string name="badge_studio">STUDIO</string>
+    <string name="chip_on_air">ON AIR</string>
+    <string name="section_appearance">Appearance &amp; Language</string>
+    <string name="label_theme">Theme</string>
+    <string name="label_language">Language</string>
+    <string name="label_input_level_code">INPUT LEVEL</string>
+    <string name="tap_to_start">Tap microphone to go ON AIR</string>
     <string name="tile_label">micOwireless</string>
     <string name="section_paired_computers">Paired Computers</string>
     <string name="action_pair_qr">Pair PC (QR)</string>

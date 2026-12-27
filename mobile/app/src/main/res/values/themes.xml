@@ -4,7 +4,7 @@
         <item name="colorPrimary">@color/brand_primary</item>
         <item name="colorOnPrimary">#FFFFFF</item>
         <item name="colorError">@color/error_text</item>
-        <item name="android:windowBackground">@color/brand_primary_dark</item>
+        <item name="android:windowBackground">@color/studio_bg</item>
     </style>
 
     <style name="Theme.MicOWireless.Translucent" parent="@android:style/Theme.Translucent.NoTitleBar">

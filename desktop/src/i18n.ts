@@ -36,8 +36,22 @@ export type Translation = {
   later: string;
 
   tabHome: string;
+  tabPair: string;
   tabSettings: string;
   tabDiagnostics: string;
+
+  studioBadge: string;
+  channelLabel: string;
+  onAir: string;
+  inputLevelCode: string;
+  gainCode: string;
+  virtualOutputCode: string;
+  networkInterfaceCode: string;
+  appearanceTitle: string;
+  themeLabel: string;
+  languageLabel: string;
+  updatesTitle: string;
+  currentVersionLabel: string;
 
   alertFixNow: string;
   alertOpenSettings: string;
@@ -210,9 +224,23 @@ const en: Translation = {
   installUpdate: "Download & Install Update",
   later: "Later",
 
-  tabHome: "Home",
+  tabHome: "Channel",
+  tabPair: "Pair QR",
   tabSettings: "Settings",
   tabDiagnostics: "Diagnostics",
+
+  studioBadge: "STUDIO",
+  channelLabel: "CHANNEL 01 · MOBILE",
+  onAir: "ON AIR",
+  inputLevelCode: "INPUT LEVEL",
+  gainCode: "GAIN",
+  virtualOutputCode: "VIRTUAL OUTPUT",
+  networkInterfaceCode: "NETWORK INTERFACE",
+  appearanceTitle: "Appearance & Language",
+  themeLabel: "Theme",
+  languageLabel: "Language",
+  updatesTitle: "Software Updates",
+  currentVersionLabel: "Installed version",
 
   alertFixNow: "Fix now",
   alertOpenSettings: "Open Settings",
@@ -409,9 +437,23 @@ const ptBR: Translation = {
   installUpdate: "Baixar e Instalar",
   later: "Depois",
 
-  tabHome: "Principal",
-  tabSettings: "Configurações",
+  tabHome: "Canal",
+  tabPair: "Parear QR",
+  tabSettings: "Ajustes",
   tabDiagnostics: "Diagnóstico",
+
+  studioBadge: "STUDIO",
+  channelLabel: "CANAL 01 · CELULAR",
+  onAir: "NO AR",
+  inputLevelCode: "NÍVEL DE ENTRADA",
+  gainCode: "GANHO",
+  virtualOutputCode: "SAÍDA VIRTUAL",
+  networkInterfaceCode: "INTERFACE DE REDE",
+  appearanceTitle: "Aparência e Idioma",
+  themeLabel: "Tema",
+  languageLabel: "Idioma",
+  updatesTitle: "Atualizações",
+  currentVersionLabel: "Versão instalada",
 
   alertFixNow: "Resolver agora",
   alertOpenSettings: "Ver Configurações",

@@ -8,7 +8,7 @@ import QRCode from "qrcode";
 import { getTranslations, type LanguagePref, type ThemePref } from "./i18n";
 import "./App.css";
 
-type TabId = "home" | "settings" | "diagnostics";
+type TabId = "home" | "pair" | "diagnostics" | "settings";
 
 type ConnectedPhone = {
   connected: boolean;
@@ -101,6 +101,7 @@ type DesktopSettings = {
 };
 
 const receiverSampleRate = 48_000;
+const LED_SEGMENTS = 24;
 
 const defaultStatus: ReceiverStatus = {
   running: false,
@@ -142,6 +143,82 @@ function isVirtualDeviceName(name: string): boolean {
   );
 }
 
+function formatDb(level: number, active: boolean, muted: boolean): string {
+  if (!active || muted || level <= 0.002) {
+    return "-∞ dB";
+  }
+  const db = Math.max(-48, Math.min(0, 20 * Math.log10(level)));
+  return `${db.toFixed(1)} dB`;
+}
+
+function MicIcon({ size = 18 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+      <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+      <line x1="12" x2="12" y1="19" y2="22" />
+    </svg>
+  );
+}
+
+function MicOffIcon({ size = 18 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+      <line x1="2" x2="22" y1="2" y2="22" />
+      <path d="M18.89 13.23A7.12 7.12 0 0 0 19 12v-2" />
+      <path d="M5 10v2a7 7 0 0 0 12 5" />
+      <path d="M15 9.34V5a3 3 0 0 0-5.68-1.33" />
+      <path d="M9 9v3a3 3 0 0 0 5.12 2.12" />
+      <line x1="12" x2="12" y1="19" y2="22" />
+    </svg>
+  );
+}
+
+function QrIcon({ size = 18 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <rect width="5" height="5" x="3" y="3" rx="1" />
+      <rect width="5" height="5" x="16" y="3" rx="1" />
+      <rect width="5" height="5" x="3" y="16" rx="1" />
+      <path d="M21 16h-3a2 2 0 0 0-2 2v3" />
+      <path d="M21 21v.01" />
+      <path d="M12 7v3a2 2 0 0 1-2 2H7" />
+      <path d="M3 12h.01" />
+      <path d="M12 3h.01" />
+      <path d="M12 16v.01" />
+      <path d="M16 12h1" />
+      <path d="M21 12v.01" />
+      <path d="M12 21v-1" />
+    </svg>
+  );
+}
+
+function ShieldIcon({ size = 18 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+    </svg>
+  );
+}
+
+function GearIcon({ size = 18 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <circle cx="12" cy="12" r="3" />
+      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" />
+    </svg>
+  );
+}
+
+function RefreshIcon({ size = 15 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" />
+      <path d="M21 3v5h-5" />
+    </svg>
+  );
+}
+
 function App() {
   const [hydrated, setHydrated] = useState(false);
   const [activeTab, setActiveTab] = useState<TabId>("home");
@@ -154,7 +231,6 @@ function App() {
   const [selectedInterface, setSelectedInterface] = useState("");
   const [hostInfo, setHostInfo] = useState<HostInfo>({ hostId: "", hostName: "" });
   const [refreshingInterfaces, setRefreshingInterfaces] = useState(false);
-  const [showQr, setShowQr] = useState(false);
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
   const [secureMode, setSecureMode] = useState(true);
@@ -238,9 +314,15 @@ function App() {
     [parsedMaxBufferMs],
   );
 
-  // Render identity-based QR code whenever QR modal is open (no IP dependency)
+  // Render identity-based QR code automatically when on Pair QR tab
   useEffect(() => {
-    if (!showQr || !hostInfo.hostId || !Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65534) {
+    if (
+      activeTab !== "pair" ||
+      !hostInfo.hostId ||
+      !Number.isInteger(parsedPort) ||
+      parsedPort < 1 ||
+      parsedPort > 65534
+    ) {
       setQrDataUrl(null);
       return;
     }
@@ -256,7 +338,7 @@ function App() {
     void QRCode.toDataURL(uri, {
       width: 240,
       margin: 2,
-      color: { dark: "#0f172a", light: "#ffffff" },
+      color: { dark: "#0e1014", light: "#ffffff" },
     })
       .then((url) => {
         if (!cancelled) {
@@ -271,7 +353,7 @@ function App() {
     return () => {
       cancelled = true;
     };
-  }, [showQr, parsedPort, pairCode, secureMode, hostInfo]);
+  }, [activeTab, parsedPort, pairCode, secureMode, hostInfo]);
 
   const selectedDeviceLabel = useMemo(() => {
     if (!selectedDevice) {
@@ -591,7 +673,7 @@ function App() {
         setError(String(err));
       }
     };
-    const intervalMs = status.running ? 100 : 500;
+    const intervalMs = status.running ? 80 : 500;
     const timer = window.setInterval(() => void updateStatus(), intervalMs);
     return () => window.clearInterval(timer);
   }, [status.running]);
@@ -752,7 +834,17 @@ function App() {
     }
   };
 
-  const handleStart = async () => {
+  const handleToggleReceiver = async () => {
+    if (status.running) {
+      setError(null);
+      try {
+        await invoke("stop_receiver");
+        setNotice(t.noticeReceiverStopped);
+      } catch (err) {
+        setError(String(err));
+      }
+      return;
+    }
     await startReceiverWithConfig({
       port: parsedPort,
       deviceName: selectedDevice,
@@ -763,16 +855,6 @@ function App() {
       jitterMaxPendingPackets: parsedJitterMaxPendingPackets,
       maxBufferMs: parsedMaxBufferMs,
     });
-  };
-
-  const handleStop = async () => {
-    setError(null);
-    try {
-      await invoke("stop_receiver");
-      setNotice(t.noticeReceiverStopped);
-    } catch (err) {
-      setError(String(err));
-    }
   };
 
   const handleToggleMute = async () => {
@@ -807,237 +889,476 @@ function App() {
     }
   };
 
-  const meterPercent = status.muted ? 0 : Math.min(100, Math.round(status.audioLevel * 100));
+  const isLiveConnected = status.running && Boolean(status.connectedPhone?.connected) && !status.muted;
   const settingsHasAlert =
-    virtualAudio !== null && (!virtualAudio.hasVirtualDevice || virtualAudio.defaultIsVirtual || vbCableDefaultWarn);
+    (virtualAudio !== null && (!virtualAudio.hasVirtualDevice || virtualAudio.defaultIsVirtual || vbCableDefaultWarn)) ||
+    (!isStoreBuild && availableUpdate !== null);
   const diagnosticsHasAlert =
     firewallStatus !== null && (firewallStatus.status === "blocked" || firewallStatus.status === "warning");
 
-  const heroStatusClass = !status.running
+  const effectiveLevel = status.running && !status.muted ? Math.min(1, Math.max(0, status.audioLevel)) : 0;
+  const litLedCount = Math.round(effectiveLevel * LED_SEGMENTS);
+  const dbText = status.muted ? t.mutedChip : formatDb(effectiveLevel, status.running, status.muted);
+
+  const topbarLedClass = !status.running
     ? ""
-    : status.muted
-      ? "chip-warn"
-      : status.connectedPhone?.connected
-        ? "chip-live"
-        : "chip-warn";
-  const heroStatusText = !status.running
+    : status.muted || !status.connectedPhone?.connected
+      ? "is-warn"
+      : "is-live";
+
+  const topbarCodec = status.connectedPhone
+    ? status.connectedPhone.codec === "opus"
+      ? "OPUS"
+      : "PCM16"
+    : "OPUS";
+  const topbarRate = status.connectedPhone
+    ? `${status.connectedPhone.sampleRate / 1000} kHz`
+    : "48 kHz";
+
+  const activeInterfaceText = status.activeBindIp
+    ? status.activeBindInterface
+      ? `${status.activeBindInterface} [${status.activeBindIp}]`
+      : status.activeBindIp
+    : selectedInterfaceInfo
+      ? `${selectedInterfaceInfo.name} [${selectedInterfaceInfo.ip}]`
+      : t.networkInterfaceAuto;
+
+  const channelHeadline = !status.running
     ? t.idle
-    : status.muted
-      ? t.mutedChip
-      : status.connectedPhone?.connected
-        ? t.phoneConnected
-        : t.waiting;
+    : status.connectedPhone?.connected
+      ? status.connectedPhone.deviceName || t.phoneGenericName
+      : t.waiting;
+
+  const channelSubtitle = status.connectedPhone?.connected
+    ? `${selectedDeviceLabel} · ${activeInterfaceText} · ${
+        status.connectedPhone.encrypted ? t.encrypted : t.unencrypted
+      }`
+    : status.running
+      ? t.waitingPhone(Number.isFinite(parsedPort) ? String(parsedPort) : "-")
+      : t.startToAcceptPhone;
 
   return (
-    <main className="app-shell">
-      <div className="background">
-        <div className="blob blob-a" />
-        <div className="blob blob-b" />
-      </div>
-
-      <section className="glass-card header-card">
-        <div className="header-row">
-          <div>
-            <div className="title-row">
-              <h1>micOwireless</h1>
-              {appVersion ? <span className="chip">v{appVersion}</span> : null}
-              {isStoreBuild ? <span className="chip chip-live">{t.storeBadge}</span> : null}
-              {isPortable ? <span className="chip chip-warn">{t.portableBadge}</span> : null}
-            </div>
-            <p>{t.subtitle}</p>
-          </div>
-          <div className="header-actions">
-            <div className="chip-row">
-              <div className="lang-switcher" role="group" aria-label="Theme">
-                <button
-                  type="button"
-                  className={`lang-pill ${theme === "auto" ? "active" : ""}`}
-                  onClick={() => setTheme("auto")}
-                >
-                  {t.themeAuto}
-                </button>
-                <button
-                  type="button"
-                  className={`lang-pill ${theme === "light" ? "active" : ""}`}
-                  onClick={() => setTheme("light")}
-                >
-                  {t.themeLight}
-                </button>
-                <button
-                  type="button"
-                  className={`lang-pill ${theme === "dark" ? "active" : ""}`}
-                  onClick={() => setTheme("dark")}
-                >
-                  {t.themeDark}
-                </button>
-              </div>
-              <div className="lang-switcher" role="group" aria-label="Language">
-                <button
-                  type="button"
-                  className={`lang-pill ${language === "auto" ? "active" : ""}`}
-                  onClick={() => setLanguage("auto")}
-                >
-                  {t.langAuto}
-                </button>
-                <button
-                  type="button"
-                  className={`lang-pill ${language === "pt-BR" ? "active" : ""}`}
-                  onClick={() => setLanguage("pt-BR")}
-                >
-                  {t.langPt}
-                </button>
-                <button
-                  type="button"
-                  className={`lang-pill ${language === "en" ? "active" : ""}`}
-                  onClick={() => setLanguage("en")}
-                >
-                  {t.langEn}
-                </button>
-              </div>
-            </div>
-            {!isStoreBuild ? (
-              <button
-                type="button"
-                className="compact-btn"
-                onClick={() => void checkForUpdates(false)}
-                disabled={checkingUpdate || installingUpdate}
-              >
-                {checkingUpdate ? t.checkingUpdates : t.checkUpdates}
-              </button>
-            ) : null}
-          </div>
+    <div className="studio-shell">
+      {/* Slim Studio Status Bar */}
+      <header className="studio-topbar">
+        <div className="topbar-brand">
+          <span className={`status-led ${topbarLedClass}`} />
+          <h1>micOwireless</h1>
+          <span className="mono-badge">{t.studioBadge}</span>
+          {appVersion ? <span className="mono-badge">v{appVersion}</span> : null}
+          {isStoreBuild ? <span className="mono-badge badge-ok">{t.storeBadge}</span> : null}
+          {isPortable ? <span className="mono-badge badge-warn">{t.portableBadge}</span> : null}
         </div>
-        {updateMessage && !availableUpdate ? <small>{updateMessage}</small> : null}
+        <div className="topbar-telemetry">
+          <span>{topbarCodec}</span>
+          <span>{topbarRate}</span>
+          <span className={status.running && status.latencyMs !== null ? "rtt-ok" : ""}>
+            {status.running && status.latencyMs !== null ? `${status.latencyMs} ms` : "-- ms"}
+          </span>
+        </div>
+      </header>
 
-        <nav className="tab-bar" role="tablist">
+      <div className="studio-body">
+        {/* Left Studio Icon Rail */}
+        <nav className="studio-rail" role="tablist" aria-label="Navigation">
           <button
             type="button"
             role="tab"
             aria-selected={activeTab === "home"}
-            className={`tab-btn ${activeTab === "home" ? "active" : ""}`}
+            className={`rail-btn ${activeTab === "home" ? "active" : ""}`}
             onClick={() => setActiveTab("home")}
           >
-            {t.tabHome}
+            <MicIcon size={18} />
+            <span>{t.tabHome}</span>
           </button>
+
           <button
             type="button"
             role="tab"
-            aria-selected={activeTab === "settings"}
-            className={`tab-btn ${activeTab === "settings" ? "active" : ""}`}
-            onClick={() => setActiveTab("settings")}
+            aria-selected={activeTab === "pair"}
+            className={`rail-btn ${activeTab === "pair" ? "active" : ""}`}
+            onClick={() => setActiveTab("pair")}
           >
-            {t.tabSettings}
-            {settingsHasAlert ? <span className="tab-dot" /> : null}
+            <QrIcon size={18} />
+            <span>{t.tabPair}</span>
           </button>
+
           <button
             type="button"
             role="tab"
             aria-selected={activeTab === "diagnostics"}
-            className={`tab-btn ${activeTab === "diagnostics" ? "active" : ""}`}
+            className={`rail-btn ${activeTab === "diagnostics" ? "active" : ""}`}
             onClick={() => setActiveTab("diagnostics")}
           >
-            {t.tabDiagnostics}
-            {diagnosticsHasAlert ? <span className="tab-dot" /> : null}
+            <ShieldIcon size={18} />
+            <span>{t.tabDiagnostics}</span>
+            {diagnosticsHasAlert ? <span className="rail-dot" /> : null}
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "settings"}
+            className={`rail-btn rail-bottom ${activeTab === "settings" ? "active" : ""}`}
+            onClick={() => setActiveTab("settings")}
+          >
+            <GearIcon size={18} />
+            <span>{t.tabSettings}</span>
+            {settingsHasAlert ? <span className="rail-dot" /> : null}
           </button>
         </nav>
-      </section>
 
-      {!isStoreBuild && availableUpdate ? (
-        <section className="glass-card update-card">
-          <h2>{t.updateAvailableTitle(availableUpdate.version)}</h2>
-          <p>
-            {availableUpdate.body
-              ? availableUpdate.body.slice(0, 240)
-              : t.updateAvailableBodyFallback(availableUpdate.version)}
-          </p>
-          {updateProgress !== null ? (
-            <div className="progress-bar" aria-label="Download progress">
-              <div className="progress-fill" style={{ width: `${updateProgress}%` }} />
-            </div>
-          ) : null}
-          {updateMessage ? <small>{updateMessage}</small> : null}
-          <div className="button-row" style={{ marginTop: 12 }}>
-            <button
-              className="primary"
-              type="button"
-              onClick={() => void handleInstallUpdate()}
-              disabled={installingUpdate}
-            >
-              {installingUpdate
-                ? updateProgress !== null
-                  ? t.updatingPercent(updateProgress)
-                  : t.updatingGeneric
-                : isPortable
-                  ? t.openReleasePage
-                  : t.installUpdate}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setAvailableUpdate(null);
-                setUpdateMessage(null);
-                setUpdateProgress(null);
-              }}
-              disabled={installingUpdate}
-            >
-              {t.later}
-            </button>
-          </div>
-        </section>
-      ) : null}
-
-      {activeTab === "home" ? (
-        <>
-          {settingsHasAlert ? (
-            <section className="glass-card alert-banner">
-              <div className="alert-banner-row">
-                <div>
-                  <strong>
-                    {virtualAudio?.defaultIsVirtual || vbCableDefaultWarn
-                      ? t.virtualMicDefaultWarn
-                      : t.virtualMicTitle}
-                  </strong>
-                  <p>
-                    {virtualAudio?.defaultIsVirtual || vbCableDefaultWarn
-                      ? t.virtualMicDefaultSwitchWarn(virtualAudio?.defaultOutputDevice ?? "")
-                      : t.virtualMicBodyMissing}
-                  </p>
-                </div>
-                <div className="alert-banner-actions">
-                  {virtualAudio?.defaultIsVirtual || vbCableDefaultWarn ? (
-                    <button type="button" className="compact-btn primary" onClick={() => void handleOpenSoundSettings()}>
-                      {t.openSoundSettings}
+        {/* Scrollable Studio Stage */}
+        <main className="studio-main">
+          <div className="studio-stage">
+            {!isStoreBuild && availableUpdate ? (
+              <section className="studio-card card-update">
+                <div className="alert-banner-row">
+                  <div>
+                    <strong>{t.updateAvailableTitle(availableUpdate.version)}</strong>
+                    <p>
+                      {availableUpdate.body
+                        ? availableUpdate.body.slice(0, 180)
+                        : t.updateAvailableBodyFallback(availableUpdate.version)}
+                    </p>
+                  </div>
+                  <div className="alert-banner-actions">
+                    <button
+                      className="primary compact-btn"
+                      type="button"
+                      onClick={() => void handleInstallUpdate()}
+                      disabled={installingUpdate}
+                    >
+                      {installingUpdate
+                        ? updateProgress !== null
+                          ? t.updatingPercent(updateProgress)
+                          : t.updatingGeneric
+                        : isPortable
+                          ? t.openReleasePage
+                          : t.installUpdate}
                     </button>
-                  ) : (
                     <button
                       type="button"
-                      className="compact-btn primary"
-                      onClick={() => void handleInstallVbCable()}
-                      disabled={installingVbCable}
+                      className="compact-btn"
+                      onClick={() => {
+                        setAvailableUpdate(null);
+                        setUpdateMessage(null);
+                        setUpdateProgress(null);
+                      }}
+                      disabled={installingUpdate}
                     >
-                      {isStoreBuild
-                        ? t.openVbCablePage
-                        : installingVbCable
-                          ? t.installingVbCable
-                          : t.installVbCable}
+                      {t.later}
                     </button>
-                  )}
-                  <button type="button" className="compact-btn" onClick={() => setActiveTab("settings")}>
-                    {t.alertOpenSettings}
-                  </button>
+                  </div>
                 </div>
-              </div>
-            </section>
-          ) : null}
+                {updateProgress !== null ? (
+                  <div className="progress-bar" aria-label="Download progress">
+                    <div className="progress-fill" style={{ width: `${updateProgress}%` }} />
+                  </div>
+                ) : null}
+              </section>
+            ) : null}
 
-          {diagnosticsHasAlert ? (
-            <section className="glass-card alert-banner">
-              <div className="alert-banner-row">
-                <div>
-                  <strong>
-                    {t.firewallTitle}:{" "}
-                    {firewallStatus?.status === "blocked" ? t.fwBlocked : t.fwNeedsRule}
-                  </strong>
+            {/* HOME: STUDIO CHANNEL STRIP */}
+            {activeTab === "home" ? (
+              <>
+                {virtualAudio !== null &&
+                (!virtualAudio.hasVirtualDevice || virtualAudio.defaultIsVirtual || vbCableDefaultWarn) ? (
+                  <section className="studio-card card-alert">
+                    <div className="alert-banner-row">
+                      <div>
+                        <strong>
+                          {virtualAudio.defaultIsVirtual || vbCableDefaultWarn
+                            ? t.virtualMicDefaultWarn
+                            : t.virtualMicTitle}
+                        </strong>
+                        <p>
+                          {virtualAudio.defaultIsVirtual || vbCableDefaultWarn
+                            ? t.virtualMicDefaultSwitchWarn(virtualAudio.defaultOutputDevice ?? "")
+                            : t.virtualMicBodyMissing}
+                        </p>
+                      </div>
+                      <div className="alert-banner-actions">
+                        {virtualAudio.defaultIsVirtual || vbCableDefaultWarn ? (
+                          <button
+                            type="button"
+                            className="compact-btn primary"
+                            onClick={() => void handleOpenSoundSettings()}
+                          >
+                            {t.openSoundSettings}
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="compact-btn primary"
+                            onClick={() => void handleInstallVbCable()}
+                            disabled={installingVbCable}
+                          >
+                            {isStoreBuild
+                              ? t.openVbCablePage
+                              : installingVbCable
+                                ? t.installingVbCable
+                                : t.installVbCable}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </section>
+                ) : null}
+
+                {diagnosticsHasAlert ? (
+                  <section className="studio-card card-alert">
+                    <div className="alert-banner-row">
+                      <div>
+                        <strong>
+                          {t.firewallTitle}:{" "}
+                          {firewallStatus?.status === "blocked" ? t.fwBlocked : t.fwNeedsRule}
+                        </strong>
+                        <p>
+                          {firewallStatus
+                            ? t.fwSummaryByReason(
+                                firewallStatus.reasonCode,
+                                firewallStatus.networkCategory,
+                                firewallStatus.audioPort,
+                                firewallStatus.discoveryPort,
+                              )
+                            : t.fwCheckingSummary}
+                        </p>
+                      </div>
+                      <div className="alert-banner-actions">
+                        <button
+                          type="button"
+                          className="compact-btn primary"
+                          onClick={() => void handleConfigureFirewall()}
+                          disabled={configuringFirewall}
+                        >
+                          {configuringFirewall ? t.fwWaitingUac : t.fwAllowAdmin}
+                        </button>
+                      </div>
+                    </div>
+                  </section>
+                ) : null}
+
+                <section className="studio-card">
+                  <div className="channel-header">
+                    <div>
+                      <div className="mono-label">{t.channelLabel}</div>
+                      <h2 className="channel-title">{channelHeadline}</h2>
+                      <p className="channel-sub">{channelSubtitle}</p>
+                    </div>
+                    <div className="channel-actions">
+                      <button
+                        type="button"
+                        className={`on-air-btn ${status.running ? "is-live" : "primary"}`}
+                        onClick={() => void handleToggleReceiver()}
+                      >
+                        <MicIcon size={16} />
+                        <span>
+                          {status.running
+                            ? isLiveConnected
+                              ? t.onAir
+                              : t.stopReceiver
+                            : t.startReceiver}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        className={`mute-btn ${status.muted ? "is-muted" : ""}`}
+                        onClick={() => void handleToggleMute()}
+                        disabled={!status.running}
+                        title={status.muted ? t.unmute : t.mute}
+                      >
+                        {status.muted ? <MicOffIcon size={16} /> : <MicIcon size={16} />}
+                        <span>{status.muted ? t.unmute : t.mute}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Segmented 24-LED VU Meter + Gain Fader */}
+                  <div className="led-meter-rack">
+                    <div className="meter-top-row">
+                      <span className="mono-label">{t.inputLevelCode}</span>
+                      <span className="db-readout">{dbText}</span>
+                    </div>
+                    <div className="led-row" aria-label={t.micLevelLabel}>
+                      {Array.from({ length: LED_SEGMENTS }, (_, idx) => {
+                        const lit = idx < litLedCount;
+                        const zone = idx < 16 ? "lit-green" : idx < 21 ? "lit-amber" : "lit-red";
+                        return <div key={idx} className={`led-seg ${lit ? zone : ""}`} />;
+                      })}
+                    </div>
+                    <div className="led-scale">
+                      <span>-48</span>
+                      <span>-24</span>
+                      <span>-12</span>
+                      <span>-6</span>
+                      <span>0 dB</span>
+                    </div>
+
+                    <div className="gain-row">
+                      <span className="mono-label">{t.gainCode}</span>
+                      <input
+                        id="gain-slider"
+                        type="range"
+                        min={0}
+                        max={200}
+                        step={5}
+                        value={gainPercent}
+                        onChange={(event) => handleGainChange(Number(event.currentTarget.value))}
+                        aria-label={t.gainLabel}
+                      />
+                      <span className="gain-val">{gainPercent}%</span>
+                      <button
+                        type="button"
+                        className="compact-btn"
+                        onClick={() => handleGainChange(100)}
+                        disabled={gainPercent === 100}
+                      >
+                        100%
+                      </button>
+                    </div>
+                  </div>
+
+                  {status.lastError ? <p className="error">{status.lastError}</p> : null}
+                  {error ? <p className="error">{error}</p> : null}
+                </section>
+
+                {/* 2-Column Studio Routing Bar */}
+                <section className="routing-grid">
+                  <div className="routing-card">
+                    <span className="mono-label">{t.virtualOutputCode}</span>
+                    <div className="select-row">
+                      <select
+                        id="device-select"
+                        value={selectedDevice}
+                        onChange={(event) => setSelectedDevice(event.currentTarget.value)}
+                        disabled={status.running}
+                        aria-label={t.outputDeviceLabel}
+                      >
+                        {outputDevices.length === 0 ? (
+                          <option value="">{t.defaultSystemOutput}</option>
+                        ) : (
+                          outputDevices.map((device) => (
+                            <option key={device} value={device}>
+                              {device}
+                            </option>
+                          ))
+                        )}
+                      </select>
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        onClick={() => void refreshDevices(true)}
+                        disabled={refreshingDevices || status.running}
+                        title={t.refreshDevices}
+                        aria-label={t.refreshDevices}
+                      >
+                        <RefreshIcon />
+                      </button>
+                    </div>
+                    {outputDevices.length > 0 && !selectedIsVirtual ? (
+                      <div className="inline-warning">
+                        <strong>{t.speakerWarnTitle}:</strong> {t.speakerWarnBody}
+                      </div>
+                    ) : null}
+                  </div>
+
+                  <div className="routing-card">
+                    <span className="mono-label">{t.networkInterfaceCode}</span>
+                    <div className="select-row">
+                      <select
+                        id="interface-select"
+                        value={selectedInterface}
+                        onChange={(event) => setSelectedInterface(event.currentTarget.value)}
+                        disabled={status.running}
+                        aria-label={t.networkInterfaceLabel}
+                      >
+                        <option value="">{t.networkInterfaceAuto}</option>
+                        {networkInterfaces.map((iface) => (
+                          <option key={`${iface.name}-${iface.ip}`} value={iface.name}>
+                            {iface.name} [{iface.ip}]
+                          </option>
+                        ))}
+                        {selectedInterface && !selectedInterfaceInfo ? (
+                          <option value={selectedInterface}>
+                            {t.networkInterfaceOffline(selectedInterface)}
+                          </option>
+                        ) : null}
+                      </select>
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        onClick={() => void refreshInterfaces(true)}
+                        disabled={refreshingInterfaces || status.running}
+                        title={t.refreshInterfaces}
+                        aria-label={t.refreshInterfaces}
+                      >
+                        <RefreshIcon />
+                      </button>
+                    </div>
+                    <small>{t.networkInterfaceHint}</small>
+                  </div>
+                </section>
+              </>
+            ) : null}
+
+            {/* PAIR QR TAB */}
+            {activeTab === "pair" ? (
+              <section className="studio-card">
+                <div className="qr-stage">
+                  <div className="mono-label">{t.pairQrTitle}</div>
+                  {hostInfo.hostName ? <h2 style={{ margin: 0 }}>{hostInfo.hostName}</h2> : null}
+                  <div className="chip-row" style={{ justifyContent: "center" }}>
+                    <span className="chip">{secureMode ? t.encrypted : t.unencrypted}</span>
+                    <span className="chip">UDP {Number.isFinite(parsedPort) ? parsedPort : "-"}</span>
+                  </div>
+                  {qrDataUrl ? (
+                    <div className="qr-frame">
+                      <img className="qr-image" src={qrDataUrl} alt="micOwireless pairing QR code" />
+                    </div>
+                  ) : (
+                    <small>{t.errInvalidPort}</small>
+                  )}
+                  <small style={{ maxWidth: 420 }}>{t.pairQrSubtitle}</small>
+                </div>
+              </section>
+            ) : null}
+
+            {/* DIAGNOSTICS TAB */}
+            {activeTab === "diagnostics" ? (
+              <>
+                <section className="studio-card">
+                  <h2>{t.firewallTitle}</h2>
+                  <div className="chip-row">
+                    <span
+                      className={`chip ${
+                        firewallStatus?.status === "ok"
+                          ? "chip-live"
+                          : firewallStatus?.status === "blocked"
+                            ? "chip-error"
+                            : firewallStatus?.status === "warning"
+                              ? "chip-warn"
+                              : ""
+                      }`}
+                    >
+                      {checkingFirewall
+                        ? t.fwChecking
+                        : firewallStatus?.status === "ok"
+                          ? t.fwAllowed
+                          : firewallStatus?.status === "blocked"
+                            ? t.fwBlocked
+                            : firewallStatus?.status === "warning"
+                              ? t.fwNeedsRule
+                              : t.fwUnknown}
+                    </span>
+                    <span className="chip">
+                      {t.fwNetwork}: {firewallStatus?.networkCategory ?? "-"}
+                    </span>
+                    <span className="chip">
+                      {t.fwPorts}: UDP {Number.isFinite(parsedPort) ? parsedPort : "-"} /{" "}
+                      {Number.isFinite(discoveryPort) ? discoveryPort : "-"}
+                    </span>
+                  </div>
                   <p>
                     {firewallStatus
                       ? t.fwSummaryByReason(
@@ -1048,619 +1369,434 @@ function App() {
                         )
                       : t.fwCheckingSummary}
                   </p>
-                </div>
-                <div className="alert-banner-actions">
-                  <button
-                    type="button"
-                    className="compact-btn primary"
-                    onClick={() => void handleConfigureFirewall()}
-                    disabled={configuringFirewall}
-                  >
-                    {configuringFirewall ? t.fwWaitingUac : t.fwAllowAdmin}
-                  </button>
-                  <button type="button" className="compact-btn" onClick={() => setActiveTab("diagnostics")}>
-                    {t.alertOpenDiagnostics}
-                  </button>
-                </div>
-              </div>
-            </section>
-          ) : null}
+                  <div className="button-row" style={{ marginTop: 12 }}>
+                    <button
+                      type="button"
+                      onClick={() => void checkFirewall(parsedPort)}
+                      disabled={checkingFirewall || configuringFirewall}
+                    >
+                      {checkingFirewall ? t.fwChecking : t.fwRecheck}
+                    </button>
+                    <button
+                      className="primary"
+                      type="button"
+                      onClick={() => void handleConfigureFirewall()}
+                      disabled={configuringFirewall || firewallStatus?.status === "unknown"}
+                    >
+                      {configuringFirewall ? t.fwWaitingUac : t.fwAllowAdmin}
+                    </button>
+                  </div>
+                  {firewallStatus?.fixCommand ? (
+                    <details className="fw-details">
+                      <summary>{t.fwManualSummary}</summary>
+                      <code className="code-box">{firewallStatus.fixCommand}</code>
+                    </details>
+                  ) : null}
+                </section>
 
-          <section className="glass-card">
-            <div className="section-header-row">
-              <h2>{t.connectionTitle}</h2>
-              <div className="chip-row">
-                <span className={`chip ${heroStatusClass}`}>{heroStatusText}</span>
-                {status.running && status.latencyMs !== null ? (
-                  <span className="chip">
-                    {t.latencyChip}: {status.latencyMs} ms
-                  </span>
-                ) : null}
-                {status.running && status.activeBindIp ? (
-                  <span className="chip">
-                    {t.boundInterfaceChip}:{" "}
-                    {status.activeBindInterface
-                      ? `${status.activeBindInterface} [${status.activeBindIp}]`
-                      : status.activeBindIp}
-                  </span>
-                ) : null}
-              </div>
-            </div>
+                <section className="studio-card">
+                  <div className="section-header-row">
+                    <h2 style={{ margin: 0 }}>{t.desktopIpsTitle}</h2>
+                    <button
+                      type="button"
+                      className="compact-btn"
+                      onClick={() => void refreshInterfaces(true)}
+                      disabled={refreshingInterfaces}
+                    >
+                      {t.refreshInterfaces}
+                    </button>
+                  </div>
+                  <div className="chip-row" style={{ marginTop: 10 }}>
+                    {networkInterfaces.length > 0 ? (
+                      networkInterfaces.map((iface) => (
+                        <span key={`${iface.name}-${iface.ip}`} className="chip">
+                          {iface.name} [{iface.ip}]
+                        </span>
+                      ))
+                    ) : (
+                      <small>{t.qrNoLanIp}</small>
+                    )}
+                  </div>
+                </section>
 
-            {status.connectedPhone ? (
-              <div className="chip-row" style={{ marginTop: 10 }}>
-                <span className="chip">
-                  {status.connectedPhone.deviceName || t.phoneGenericName}
-                </span>
-                <span className="chip">
-                  {status.connectedPhone.ip}:{status.connectedPhone.sourcePort}
-                </span>
-                <span className="chip">
-                  {status.connectedPhone.sampleRate / 1000} kHz •{" "}
-                  {status.connectedPhone.channels === 1 ? t.mono : t.stereo}
-                </span>
-                <span className="chip">
-                  {status.connectedPhone.codec === "opus" ? t.codecOpus : t.codecPcm16}
-                </span>
-                <span className="chip">
-                  {status.connectedPhone.encrypted ? t.encrypted : t.unencrypted}
-                </span>
-              </div>
-            ) : status.running ? (
-              <small>
-                {t.waitingPhone(Number.isFinite(parsedPort) ? String(parsedPort) : "-")}
-                {status.packetsReceived === 0 && diagnosticsHasAlert ? t.waitingPhoneFirewallHint : ""}
-              </small>
-            ) : (
-              <small>{t.startToAcceptPhone}</small>
-            )}
-
-            <label htmlFor="device-select" style={{ marginTop: 14 }}>
-              {t.outputDeviceLabel}
-            </label>
-            <div className="pair-row">
-              <select
-                id="device-select"
-                value={selectedDevice}
-                onChange={(event) => setSelectedDevice(event.currentTarget.value)}
-                disabled={status.running}
-              >
-                {outputDevices.length === 0 ? (
-                  <option value="">{t.defaultSystemOutput}</option>
-                ) : (
-                  outputDevices.map((device) => (
-                    <option key={device} value={device}>
-                      {device}
-                    </option>
-                  ))
-                )}
-              </select>
-              <button
-                type="button"
-                onClick={() => void refreshDevices(true)}
-                disabled={refreshingDevices || status.running}
-              >
-                {t.refreshDevices}
-              </button>
-            </div>
-
-            {outputDevices.length > 0 && !selectedIsVirtual ? (
-              <div className="inline-warning">
-                <strong>{t.speakerWarnTitle}:</strong> {t.speakerWarnBody}
-              </div>
-            ) : null}
-
-            <label htmlFor="interface-select" style={{ marginTop: 14 }}>
-              {t.networkInterfaceLabel}
-            </label>
-            <div className="pair-row">
-              <select
-                id="interface-select"
-                value={selectedInterface}
-                onChange={(event) => setSelectedInterface(event.currentTarget.value)}
-                disabled={status.running}
-              >
-                <option value="">{t.networkInterfaceAuto}</option>
-                {networkInterfaces.map((iface) => (
-                  <option key={`${iface.name}-${iface.ip}`} value={iface.name}>
-                    {iface.name} [{iface.ip}]
-                  </option>
-                ))}
-                {selectedInterface && !selectedInterfaceInfo ? (
-                  <option value={selectedInterface}>
-                    {t.networkInterfaceOffline(selectedInterface)}
-                  </option>
-                ) : null}
-              </select>
-              <button
-                type="button"
-                onClick={() => void refreshInterfaces(true)}
-                disabled={refreshingInterfaces || status.running}
-              >
-                {t.refreshInterfaces}
-              </button>
-            </div>
-            <small>{t.networkInterfaceHint}</small>
-
-            <div className="button-row-3" style={{ marginTop: 12 }}>
-              <button
-                className="primary"
-                type="button"
-                onClick={() => void handleStart()}
-                disabled={status.running}
-              >
-                {t.startReceiver}
-              </button>
-              <button type="button" onClick={() => void handleStop()} disabled={!status.running}>
-                {t.stopReceiver}
-              </button>
-              <button
-                type="button"
-                className={status.muted ? "muted-btn" : ""}
-                onClick={() => void handleToggleMute()}
-              >
-                {status.muted ? t.unmute : t.mute}
-              </button>
-            </div>
-
-            <div className="meter-block">
-              <div className="meter-label-row">
-                <span>{t.micLevelLabel}</span>
-                <span>{status.muted ? t.mutedChip : `${meterPercent}%`}</span>
-              </div>
-              <div className={`vu-track ${status.muted ? "is-muted" : ""}`} aria-label={t.micLevelLabel}>
-                <div className="vu-fill" style={{ width: `${meterPercent}%` }} />
-              </div>
-            </div>
-
-            <div className="gain-block">
-              <div className="meter-label-row">
-                <label htmlFor="gain-slider" style={{ margin: 0 }}>
-                  {t.gainLabel}: <b>{gainPercent}%</b>
-                </label>
-                <button
-                  type="button"
-                  className="link-btn"
-                  onClick={() => handleGainChange(100)}
-                  disabled={gainPercent === 100}
-                >
-                  {t.resetGain}
-                </button>
-              </div>
-              <input
-                id="gain-slider"
-                type="range"
-                min={0}
-                max={200}
-                step={5}
-                value={gainPercent}
-                onChange={(event) => handleGainChange(Number(event.currentTarget.value))}
-              />
-            </div>
-
-            {status.lastError ? <p className="error">{status.lastError}</p> : null}
-            {error ? <p className="error">{error}</p> : null}
-          </section>
-
-          <section className="glass-card">
-            <div className="section-header-row">
-              <div>
-                <h2>{t.pairQrTitle}</h2>
-                <small style={{ marginTop: 4 }}>{t.pairQrSubtitle}</small>
-              </div>
-              <button
-                type="button"
-                className="compact-btn primary"
-                onClick={() => setShowQr((prev) => !prev)}
-              >
-                {showQr ? t.hideQr : t.showQr}
-              </button>
-            </div>
-
-            <div className="pair-summary-row">
-              {hostInfo.hostName ? (
-                <span className="chip">
-                  {t.pcNameChip}: {hostInfo.hostName}
-                </span>
-              ) : null}
-              <span className="chip">
-                {secureMode ? t.encrypted : t.unencrypted}
-              </span>
-            </div>
-
-            {showQr ? (
-              <div className="qr-panel">
-                {qrDataUrl ? (
-                  <img className="qr-image" src={qrDataUrl} alt="micOwireless pairing QR code" />
-                ) : (
-                  <small>{t.errInvalidPort}</small>
-                )}
-              </div>
-            ) : null}
-          </section>
-        </>
-      ) : null}
-
-      {activeTab === "settings" ? (
-        <>
-          <section className={`glass-card ${settingsHasAlert ? "highlight-warn-card" : ""}`}>
-            <div className="section-header-row">
-              <h2>{t.virtualMicTitle}</h2>
-              <span
-                className={`chip ${
-                  virtualAudio?.defaultIsVirtual || vbCableDefaultWarn
-                    ? "chip-warn"
-                    : virtualAudio?.hasVirtualDevice
-                      ? "chip-live"
-                      : "chip-warn"
-                }`}
-              >
-                {virtualAudio?.defaultIsVirtual || vbCableDefaultWarn
-                  ? t.virtualMicDefaultWarn
-                  : virtualAudio?.hasVirtualDevice
-                    ? t.virtualMicReady
-                    : t.virtualMicMissing}
-              </span>
-            </div>
-
-            <p>
-              {virtualAudio?.hasVirtualDevice
-                ? t.virtualMicBodyReady(virtualAudio.detectedVirtualDevices.join(", "))
-                : t.virtualMicBodyMissing}
-            </p>
-
-            {(virtualAudio?.defaultIsVirtual || vbCableDefaultWarn) &&
-            virtualAudio?.defaultOutputDevice ? (
-              <div className="inline-warning">
-                <strong>{t.virtualMicDefaultWarn}:</strong>{" "}
-                {t.virtualMicDefaultSwitchWarn(virtualAudio.defaultOutputDevice)}
-              </div>
-            ) : null}
-
-            {vbCableNotice ? <small>{vbCableNotice}</small> : null}
-
-            <div className="button-row" style={{ marginTop: 12 }}>
-              <button
-                className={virtualAudio?.hasVirtualDevice ? "" : "primary"}
-                type="button"
-                onClick={() => void handleInstallVbCable()}
-                disabled={installingVbCable}
-              >
-                {isStoreBuild
-                  ? t.openVbCablePage
-                  : installingVbCable
-                    ? t.installingVbCable
-                    : t.installVbCable}
-              </button>
-              <button type="button" onClick={() => void handleOpenSoundSettings()}>
-                {t.openSoundSettings}
-              </button>
-            </div>
-
-            <small>
-              {t.virtualMicRebootHint}
-              <br />
-              {t.virtualMicCreditPrefix}
-              <a
-                href="https://vb-audio.com/Cable/"
-                className="inline-link"
-                onClick={(event) => {
-                  event.preventDefault();
-                  void openUrl("https://vb-audio.com/Cable/");
-                }}
-              >
-                {t.virtualMicCreditLink}
-              </a>
-            </small>
-          </section>
-
-          <section className="glass-card">
-            <h2>{t.behaviorTitle}</h2>
-            <div className="prefs-list">
-              <label className="switch-row">
-                <input
-                  type="checkbox"
-                  checked={autoStartReceiver}
-                  onChange={(event) => setAutoStartReceiver(event.currentTarget.checked)}
-                />
-                <div>
-                  <div className="pref-title">{t.autoStartReceiverLabel}</div>
-                  <small className="pref-hint">{t.autoStartReceiverHint}</small>
-                </div>
-              </label>
-              <label className="switch-row">
-                <input
-                  type="checkbox"
-                  checked={closeToTray}
-                  onChange={(event) => setCloseToTray(event.currentTarget.checked)}
-                />
-                <div>
-                  <div className="pref-title">{t.closeToTrayLabel}</div>
-                  <small className="pref-hint">{t.closeToTrayHint}</small>
-                </div>
-              </label>
-              <label className="switch-row">
-                <input
-                  type="checkbox"
-                  checked={autostartEnabled}
-                  onChange={(event) => void handleAutostartToggle(event.currentTarget.checked)}
-                />
-                <div>
-                  <div className="pref-title">{t.autostartWindowsLabel}</div>
-                  <small className="pref-hint">{t.autostartWindowsHint}</small>
-                </div>
-              </label>
-              <label className="switch-row">
-                <input
-                  type="checkbox"
-                  checked={startMinimized}
-                  onChange={(event) => setStartMinimized(event.currentTarget.checked)}
-                />
-                <div>
-                  <div className="pref-title">{t.startMinimizedLabel}</div>
-                  <small className="pref-hint">{t.startMinimizedHint}</small>
-                </div>
-              </label>
-            </div>
-          </section>
-
-          <section className="glass-card">
-            <h2>{t.manualSectionTitle}</h2>
-            <small>{t.manualSectionHint}</small>
-            <details className="fw-details">
-              <summary>{t.manualOpenSummary}</summary>
-              <div style={{ marginTop: 12 }}>
-                <div className="chip-row" style={{ marginBottom: 12 }}>
-                  {networkInterfaces.length > 0 ? (
-                    networkInterfaces.map((iface) => (
-                      <span key={`manual-${iface.name}-${iface.ip}`} className="chip">
-                        {iface.name} [{iface.ip}]
+                <section className="studio-card">
+                  <h2>{t.statusTitle}</h2>
+                  <div className="chip-row">
+                    <span className={`chip ${isLiveConnected ? "chip-live" : ""}`}>
+                      {status.running ? (status.muted ? t.mutedChip : t.live) : t.idle}
+                    </span>
+                    {status.latencyMs !== null ? (
+                      <span className="chip">
+                        {t.latencyChip}: {status.latencyMs} ms
                       </span>
-                    ))
-                  ) : (
-                    <small>{t.qrNoLanIp}</small>
-                  )}
-                </div>
-
-                <label htmlFor="udp-port">{t.udpPortLabel}</label>
-                <input
-                  id="udp-port"
-                  value={port}
-                  onChange={(event) => setPort(event.currentTarget.value)}
-                  placeholder="49000"
-                  inputMode="numeric"
-                  disabled={status.running}
-                />
-                <small style={{ marginBottom: 10 }}>
-                  {t.discoveryPortHint} <b>{Number.isFinite(discoveryPort) ? discoveryPort : "-"}</b>.
-                </small>
-
-                <label className="switch-row">
-                  <input
-                    type="checkbox"
-                    checked={secureMode}
-                    onChange={(event) => setSecureMode(event.currentTarget.checked)}
-                    disabled={status.running}
-                  />
-                  {t.secureModeLabel}
-                </label>
-                <label htmlFor="pair-code">{t.pairCodeLabel}</label>
-                <div className="pair-row">
-                  <input
-                    id="pair-code"
-                    value={pairCode}
-                    onChange={(event) => setPairCode(event.currentTarget.value)}
-                    disabled={status.running}
-                  />
-                  <button type="button" onClick={() => void handleCopyPairCode()}>
-                    {copiedCode ? t.copied : t.copyPairCode}
-                  </button>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setPairCode(generatePairCode())}
-                  disabled={status.running}
-                >
-                  {t.regenerate}
-                </button>
-                <small>{t.pairCodeHint}</small>
-              </div>
-            </details>
-          </section>
-
-          <section className="glass-card">
-            <h2>{t.tuningTitle}</h2>
-            <div className="settings-grid">
-              <div>
-                <label htmlFor="jitter-startup-packets">{t.jitterStartupLabel}</label>
-                <input
-                  id="jitter-startup-packets"
-                  value={jitterStartupPackets}
-                  onChange={(event) => setJitterStartupPackets(event.currentTarget.value)}
-                  placeholder="4"
-                  inputMode="numeric"
-                  disabled={status.running}
-                />
-                <small>{t.jitterStartupHint}</small>
-              </div>
-              <div>
-                <label htmlFor="jitter-max-pending">{t.jitterMaxPendingLabel}</label>
-                <input
-                  id="jitter-max-pending"
-                  value={jitterMaxPendingPackets}
-                  onChange={(event) => setJitterMaxPendingPackets(event.currentTarget.value)}
-                  placeholder="32"
-                  inputMode="numeric"
-                  disabled={status.running}
-                />
-                <small>{t.jitterMaxPendingHint}</small>
-              </div>
-              <div>
-                <label htmlFor="max-buffer-ms">{t.maxBufferMsLabel}</label>
-                <input
-                  id="max-buffer-ms"
-                  value={maxBufferMs}
-                  onChange={(event) => setMaxBufferMs(event.currentTarget.value)}
-                  placeholder="300"
-                  inputMode="numeric"
-                  disabled={status.running}
-                />
-                <small>{t.maxBufferMsHint}</small>
-              </div>
-            </div>
-          </section>
-        </>
-      ) : null}
-
-      {activeTab === "diagnostics" ? (
-        <>
-          <section className="glass-card">
-            <h2>{t.firewallTitle}</h2>
-            <div className="chip-row">
-              <span
-                className={`chip ${
-                  firewallStatus?.status === "ok"
-                    ? "chip-live"
-                    : firewallStatus?.status === "blocked"
-                      ? "chip-error"
-                      : firewallStatus?.status === "warning"
-                        ? "chip-warn"
-                        : ""
-                }`}
-              >
-                {checkingFirewall
-                  ? t.fwChecking
-                  : firewallStatus?.status === "ok"
-                    ? t.fwAllowed
-                    : firewallStatus?.status === "blocked"
-                      ? t.fwBlocked
-                      : firewallStatus?.status === "warning"
-                        ? t.fwNeedsRule
-                        : t.fwUnknown}
-              </span>
-              <span className="chip">
-                {t.fwNetwork}: {firewallStatus?.networkCategory ?? "-"}
-              </span>
-              <span className="chip">
-                {t.fwPorts}: UDP {Number.isFinite(parsedPort) ? parsedPort : "-"} /{" "}
-                {Number.isFinite(discoveryPort) ? discoveryPort : "-"}
-              </span>
-            </div>
-            <p>
-              {firewallStatus
-                ? t.fwSummaryByReason(
-                    firewallStatus.reasonCode,
-                    firewallStatus.networkCategory,
-                    firewallStatus.audioPort,
-                    firewallStatus.discoveryPort,
-                  )
-                : t.fwCheckingSummary}
-            </p>
-            <div className="button-row" style={{ marginTop: 12 }}>
-              <button
-                type="button"
-                onClick={() => void checkFirewall(parsedPort)}
-                disabled={checkingFirewall || configuringFirewall}
-              >
-                {checkingFirewall ? t.fwChecking : t.fwRecheck}
-              </button>
-              <button
-                className="primary"
-                type="button"
-                onClick={() => void handleConfigureFirewall()}
-                disabled={configuringFirewall || firewallStatus?.status === "unknown"}
-              >
-                {configuringFirewall ? t.fwWaitingUac : t.fwAllowAdmin}
-              </button>
-            </div>
-            {firewallStatus?.fixCommand ? (
-              <details className="fw-details">
-                <summary>{t.fwManualSummary}</summary>
-                <code className="code-box">{firewallStatus.fixCommand}</code>
-              </details>
+                    ) : null}
+                    <span className="chip">
+                      {t.packetsIn}: {status.packetsReceived}
+                    </span>
+                    <span className="chip">
+                      {t.discoveryPings}: {status.discoveryRequests}
+                    </span>
+                    <span className="chip">
+                      {t.packetsDropped}: {status.packetsDropped}
+                    </span>
+                    <span className="chip">
+                      {t.samplesDropped}: {status.droppedSamples}
+                    </span>
+                    <span className="chip">
+                      {t.decryptFailures}: {status.decryptFailures}
+                    </span>
+                    <span className="chip">
+                      {t.parseErrors}: {status.parseErrors}
+                    </span>
+                    {status.outputSampleRate > 0 ? (
+                      <span className="chip">
+                        {t.outputFormatChip}: {status.outputSampleRate / 1000} kHz ·{" "}
+                        {status.outputChannels === 1 ? t.mono : `${status.outputChannels}ch`}
+                      </span>
+                    ) : null}
+                    <span className="chip">
+                      {t.jitterChip}: {jitterStartupPackets}/{jitterMaxPendingPackets}
+                    </span>
+                    <span className="chip">
+                      {t.bufferChip}: {maxBufferMs} ms (≈{parsedMaxBufferSamples})
+                    </span>
+                    {status.connectedPhone ? (
+                      <span className="chip">
+                        {t.sessionLabel}: {status.connectedPhone.sessionId}
+                      </span>
+                    ) : null}
+                  </div>
+                  <small style={{ marginTop: 10 }}>{notice ?? t.noticeInitial}</small>
+                  {status.lastError ? <p className="error">{status.lastError}</p> : null}
+                  {error ? <p className="error">{error}</p> : null}
+                </section>
+              </>
             ) : null}
-          </section>
 
-          <section className="glass-card">
-            <div className="section-header-row">
-              <h2>{t.desktopIpsTitle}</h2>
-              <button
-                type="button"
-                className="compact-btn"
-                onClick={() => void refreshInterfaces(true)}
-                disabled={refreshingInterfaces}
-              >
-                {t.refreshInterfaces}
-              </button>
-            </div>
-            <div className="chip-row" style={{ marginTop: 8 }}>
-              {networkInterfaces.length > 0 ? (
-                networkInterfaces.map((iface) => (
-                  <span key={`${iface.name}-${iface.ip}`} className="chip">
-                    {iface.name} [{iface.ip}]
-                  </span>
-                ))
-              ) : (
-                <small>{t.qrNoLanIp}</small>
-              )}
-            </div>
-          </section>
+            {/* SETTINGS TAB */}
+            {activeTab === "settings" ? (
+              <>
+                <section className="studio-card">
+                  <h2>{t.appearanceTitle}</h2>
+                  <div className="appearance-grid">
+                    <div>
+                      <label>{t.themeLabel}</label>
+                      <div className="seg-group" role="group" aria-label={t.themeLabel}>
+                        <button
+                          type="button"
+                          className={`seg-btn ${theme === "auto" ? "active" : ""}`}
+                          onClick={() => setTheme("auto")}
+                        >
+                          {t.themeAuto}
+                        </button>
+                        <button
+                          type="button"
+                          className={`seg-btn ${theme === "light" ? "active" : ""}`}
+                          onClick={() => setTheme("light")}
+                        >
+                          {t.themeLight}
+                        </button>
+                        <button
+                          type="button"
+                          className={`seg-btn ${theme === "dark" ? "active" : ""}`}
+                          onClick={() => setTheme("dark")}
+                        >
+                          {t.themeDark}
+                        </button>
+                      </div>
+                    </div>
+                    <div>
+                      <label>{t.languageLabel}</label>
+                      <div className="seg-group" role="group" aria-label={t.languageLabel}>
+                        <button
+                          type="button"
+                          className={`seg-btn ${language === "auto" ? "active" : ""}`}
+                          onClick={() => setLanguage("auto")}
+                        >
+                          {t.langAuto}
+                        </button>
+                        <button
+                          type="button"
+                          className={`seg-btn ${language === "pt-BR" ? "active" : ""}`}
+                          onClick={() => setLanguage("pt-BR")}
+                        >
+                          {t.langPt}
+                        </button>
+                        <button
+                          type="button"
+                          className={`seg-btn ${language === "en" ? "active" : ""}`}
+                          onClick={() => setLanguage("en")}
+                        >
+                          {t.langEn}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </section>
 
-          <section className="glass-card">
-            <h2>{t.statusTitle}</h2>
-            <div className="chip-row">
-              <span className={`chip ${heroStatusClass}`}>{heroStatusText}</span>
-              {status.latencyMs !== null ? (
-                <span className="chip">
-                  {t.latencyChip}: {status.latencyMs} ms
-                </span>
-              ) : null}
-              <span className="chip">
-                {t.packetsIn}: {status.packetsReceived}
-              </span>
-              <span className="chip">
-                {t.discoveryPings}: {status.discoveryRequests}
-              </span>
-              <span className="chip">
-                {t.packetsDropped}: {status.packetsDropped}
-              </span>
-              <span className="chip">
-                {t.samplesDropped}: {status.droppedSamples}
-              </span>
-              <span className="chip">
-                {t.decryptFailures}: {status.decryptFailures}
-              </span>
-              <span className="chip">
-                {t.parseErrors}: {status.parseErrors}
-              </span>
-              <span className="chip">
-                {t.outputChip}: {selectedDeviceLabel}
-              </span>
-              {status.outputSampleRate > 0 ? (
-                <span className="chip">
-                  {t.outputFormatChip}: {status.outputSampleRate / 1000} kHz •{" "}
-                  {status.outputChannels === 1 ? t.mono : `${status.outputChannels}ch`}
-                </span>
-              ) : null}
-              <span className="chip">
-                {t.jitterChip}: {jitterStartupPackets}/{jitterMaxPendingPackets}
-              </span>
-              <span className="chip">
-                {t.bufferChip}: {maxBufferMs} ms (≈{parsedMaxBufferSamples})
-              </span>
-              {status.connectedPhone ? (
-                <span className="chip">
-                  {t.sessionLabel}: {status.connectedPhone.sessionId}
-                </span>
-              ) : null}
-            </div>
-            <p>{notice ?? t.noticeInitial}</p>
-            {status.lastError ? <p className="error">{status.lastError}</p> : null}
-            {error ? <p className="error">{error}</p> : null}
-          </section>
-        </>
-      ) : null}
-    </main>
+                <section
+                  className={`studio-card ${
+                    virtualAudio !== null &&
+                    (!virtualAudio.hasVirtualDevice || virtualAudio.defaultIsVirtual || vbCableDefaultWarn)
+                      ? "card-alert"
+                      : ""
+                  }`}
+                >
+                  <div className="section-header-row">
+                    <h2 style={{ margin: 0 }}>{t.virtualMicTitle}</h2>
+                    <span
+                      className={`chip ${
+                        virtualAudio?.defaultIsVirtual || vbCableDefaultWarn
+                          ? "chip-warn"
+                          : virtualAudio?.hasVirtualDevice
+                            ? "chip-live"
+                            : "chip-warn"
+                      }`}
+                    >
+                      {virtualAudio?.defaultIsVirtual || vbCableDefaultWarn
+                        ? t.virtualMicDefaultWarn
+                        : virtualAudio?.hasVirtualDevice
+                          ? t.virtualMicReady
+                          : t.virtualMicMissing}
+                    </span>
+                  </div>
+
+                  <p>
+                    {virtualAudio?.hasVirtualDevice
+                      ? t.virtualMicBodyReady(virtualAudio.detectedVirtualDevices.join(", "))
+                      : t.virtualMicBodyMissing}
+                  </p>
+
+                  {(virtualAudio?.defaultIsVirtual || vbCableDefaultWarn) &&
+                  virtualAudio?.defaultOutputDevice ? (
+                    <div className="inline-warning" style={{ marginTop: 10 }}>
+                      <strong>{t.virtualMicDefaultWarn}:</strong>{" "}
+                      {t.virtualMicDefaultSwitchWarn(virtualAudio.defaultOutputDevice)}
+                    </div>
+                  ) : null}
+
+                  {vbCableNotice ? <small>{vbCableNotice}</small> : null}
+
+                  <div className="button-row" style={{ marginTop: 12 }}>
+                    <button
+                      className={virtualAudio?.hasVirtualDevice ? "" : "primary"}
+                      type="button"
+                      onClick={() => void handleInstallVbCable()}
+                      disabled={installingVbCable}
+                    >
+                      {isStoreBuild
+                        ? t.openVbCablePage
+                        : installingVbCable
+                          ? t.installingVbCable
+                          : t.installVbCable}
+                    </button>
+                    <button type="button" onClick={() => void handleOpenSoundSettings()}>
+                      {t.openSoundSettings}
+                    </button>
+                  </div>
+
+                  <small style={{ marginTop: 10 }}>
+                    {t.virtualMicRebootHint}
+                    <br />
+                    {t.virtualMicCreditPrefix}
+                    <a
+                      href="https://vb-audio.com/Cable/"
+                      className="inline-link"
+                      onClick={(event) => {
+                        event.preventDefault();
+                        void openUrl("https://vb-audio.com/Cable/");
+                      }}
+                    >
+                      {t.virtualMicCreditLink}
+                    </a>
+                  </small>
+                </section>
+
+                <section className="studio-card">
+                  <h2>{t.behaviorTitle}</h2>
+                  <div className="prefs-list">
+                    <label className="switch-row">
+                      <input
+                        type="checkbox"
+                        checked={autoStartReceiver}
+                        onChange={(event) => setAutoStartReceiver(event.currentTarget.checked)}
+                      />
+                      <div>
+                        <div className="pref-title">{t.autoStartReceiverLabel}</div>
+                        <small className="pref-hint">{t.autoStartReceiverHint}</small>
+                      </div>
+                    </label>
+                    <label className="switch-row">
+                      <input
+                        type="checkbox"
+                        checked={closeToTray}
+                        onChange={(event) => setCloseToTray(event.currentTarget.checked)}
+                      />
+                      <div>
+                        <div className="pref-title">{t.closeToTrayLabel}</div>
+                        <small className="pref-hint">{t.closeToTrayHint}</small>
+                      </div>
+                    </label>
+                    <label className="switch-row">
+                      <input
+                        type="checkbox"
+                        checked={autostartEnabled}
+                        onChange={(event) => void handleAutostartToggle(event.currentTarget.checked)}
+                      />
+                      <div>
+                        <div className="pref-title">{t.autostartWindowsLabel}</div>
+                        <small className="pref-hint">{t.autostartWindowsHint}</small>
+                      </div>
+                    </label>
+                    <label className="switch-row">
+                      <input
+                        type="checkbox"
+                        checked={startMinimized}
+                        onChange={(event) => setStartMinimized(event.currentTarget.checked)}
+                      />
+                      <div>
+                        <div className="pref-title">{t.startMinimizedLabel}</div>
+                        <small className="pref-hint">{t.startMinimizedHint}</small>
+                      </div>
+                    </label>
+                  </div>
+                </section>
+
+                <section className="studio-card">
+                  <h2>{t.tuningTitle}</h2>
+                  <div className="settings-grid">
+                    <div>
+                      <label htmlFor="jitter-startup-packets">{t.jitterStartupLabel}</label>
+                      <input
+                        id="jitter-startup-packets"
+                        value={jitterStartupPackets}
+                        onChange={(event) => setJitterStartupPackets(event.currentTarget.value)}
+                        placeholder="4"
+                        inputMode="numeric"
+                        disabled={status.running}
+                      />
+                      <small>{t.jitterStartupHint}</small>
+                    </div>
+                    <div>
+                      <label htmlFor="jitter-max-pending">{t.jitterMaxPendingLabel}</label>
+                      <input
+                        id="jitter-max-pending"
+                        value={jitterMaxPendingPackets}
+                        onChange={(event) => setJitterMaxPendingPackets(event.currentTarget.value)}
+                        placeholder="32"
+                        inputMode="numeric"
+                        disabled={status.running}
+                      />
+                      <small>{t.jitterMaxPendingHint}</small>
+                    </div>
+                    <div>
+                      <label htmlFor="max-buffer-ms">{t.maxBufferMsLabel}</label>
+                      <input
+                        id="max-buffer-ms"
+                        value={maxBufferMs}
+                        onChange={(event) => setMaxBufferMs(event.currentTarget.value)}
+                        placeholder="300"
+                        inputMode="numeric"
+                        disabled={status.running}
+                      />
+                      <small>{t.maxBufferMsHint}</small>
+                    </div>
+                  </div>
+                </section>
+
+                {!isStoreBuild ? (
+                  <section className="studio-card">
+                    <div className="section-header-row">
+                      <div>
+                        <h2 style={{ margin: 0 }}>{t.updatesTitle}</h2>
+                        <small>
+                          {t.currentVersionLabel}: <b>v{appVersion || "0.0.0"}</b>
+                        </small>
+                      </div>
+                      <button
+                        type="button"
+                        className="compact-btn"
+                        onClick={() => void checkForUpdates(false)}
+                        disabled={checkingUpdate || installingUpdate}
+                      >
+                        {checkingUpdate ? t.checkingUpdates : t.checkUpdates}
+                      </button>
+                    </div>
+                    {updateMessage && !availableUpdate ? <small>{updateMessage}</small> : null}
+                  </section>
+                ) : null}
+
+                <section className="studio-card">
+                  <h2>{t.manualSectionTitle}</h2>
+                  <small>{t.manualSectionHint}</small>
+                  <details className="fw-details">
+                    <summary>{t.manualOpenSummary}</summary>
+                    <div style={{ marginTop: 12 }}>
+                      <div className="chip-row" style={{ marginBottom: 12 }}>
+                        {networkInterfaces.length > 0 ? (
+                          networkInterfaces.map((iface) => (
+                            <span key={`manual-${iface.name}-${iface.ip}`} className="chip">
+                              {iface.name} [{iface.ip}]
+                            </span>
+                          ))
+                        ) : (
+                          <small>{t.qrNoLanIp}</small>
+                        )}
+                      </div>
+
+                      <label htmlFor="udp-port">{t.udpPortLabel}</label>
+                      <input
+                        id="udp-port"
+                        value={port}
+                        onChange={(event) => setPort(event.currentTarget.value)}
+                        placeholder="49000"
+                        inputMode="numeric"
+                        disabled={status.running}
+                      />
+                      <small style={{ marginBottom: 10 }}>
+                        {t.discoveryPortHint}{" "}
+                        <b>{Number.isFinite(discoveryPort) ? discoveryPort : "-"}</b>.
+                      </small>
+
+                      <label className="switch-row">
+                        <input
+                          type="checkbox"
+                          checked={secureMode}
+                          onChange={(event) => setSecureMode(event.currentTarget.checked)}
+                          disabled={status.running}
+                        />
+                        <span>{t.secureModeLabel}</span>
+                      </label>
+                      <label htmlFor="pair-code">{t.pairCodeLabel}</label>
+                      <div className="pair-row">
+                        <input
+                          id="pair-code"
+                          value={pairCode}
+                          onChange={(event) => setPairCode(event.currentTarget.value)}
+                          disabled={status.running}
+                        />
+                        <button type="button" onClick={() => void handleCopyPairCode()}>
+                          {copiedCode ? t.copied : t.copyPairCode}
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        style={{ marginTop: 8 }}
+                        onClick={() => setPairCode(generatePairCode())}
+                        disabled={status.running}
+                      >
+                        {t.regenerate}
+                      </button>
+                      <small>{t.pairCodeHint}</small>
+                    </div>
+                  </details>
+                </section>
+              </>
+            ) : null}
+          </div>
+        </main>
+      </div>
+    </div>
   );
 }
 

@@ -49,7 +49,9 @@ import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.textfield.TextInputEditText
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
+import java.util.Locale
 import java.util.concurrent.Executors
+import kotlin.math.log10
 import kotlin.math.roundToInt
 
 class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener {
@@ -59,6 +61,7 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private lateinit var mainScroll: NestedScrollView
+    private lateinit var viewStatusDot: View
     private lateinit var chipAppVersion: Chip
     private lateinit var chipGroupTheme: ChipGroup
     private lateinit var chipGroupLanguage: ChipGroup
@@ -87,8 +90,9 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
     private lateinit var btnRefreshMics: MaterialButton
     private lateinit var btnToggleStream: MaterialButton
     private lateinit var btnToggleMute: MaterialButton
+    private lateinit var tvHeroTarget: TextView
     private lateinit var tvMicLevelValue: TextView
-    private lateinit var progressMicLevel: ProgressBar
+    private lateinit var ledVuMeter: LedVuMeterView
     private lateinit var chipLiveState: Chip
     private lateinit var chipLatency: Chip
     private lateinit var chipPacketsSent: Chip
@@ -246,8 +250,8 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
         applyThemePreference(prefs.themeMode)
 
         enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+            statusBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
         )
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
@@ -351,6 +355,7 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
 
     private fun bindViews() {
         mainScroll = findViewById(R.id.mainScroll)
+        viewStatusDot = findViewById(R.id.viewStatusDot)
         chipAppVersion = findViewById(R.id.chipAppVersion)
         chipGroupTheme = findViewById(R.id.chipGroupTheme)
         chipGroupLanguage = findViewById(R.id.chipGroupLanguage)
@@ -379,8 +384,9 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
         btnRefreshMics = findViewById(R.id.btnRefreshMics)
         btnToggleStream = findViewById(R.id.btnToggleStream)
         btnToggleMute = findViewById(R.id.btnToggleMute)
+        tvHeroTarget = findViewById(R.id.tvHeroTarget)
         tvMicLevelValue = findViewById(R.id.tvMicLevelValue)
-        progressMicLevel = findViewById(R.id.progressMicLevel)
+        ledVuMeter = findViewById(R.id.ledVuMeter)
         chipLiveState = findViewById(R.id.chipLiveState)
         chipLatency = findViewById(R.id.chipLatency)
         chipPacketsSent = findViewById(R.id.chipPacketsSent)
@@ -898,16 +904,15 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
                     topMargin = dp(6)
                 }
                 background = GradientDrawable().apply {
-                    cornerRadius = dp(14).toFloat()
-                    setColor(
+                    cornerRadius = dp(12).toFloat()
+                    setColor(ContextCompat.getColor(this@MainActivity, R.color.studio_surface2))
+                    setStroke(
+                        dp(1),
                         ContextCompat.getColor(
                             this@MainActivity,
-                            if (isConnectedNow || isSelected) R.color.chip_secure_bg else R.color.chip_neutral_bg,
+                            if (isConnectedNow || isSelected) R.color.brand_primary else R.color.studio_border,
                         ),
                     )
-                    if (isConnectedNow || isSelected) {
-                        setStroke(dp(1), ContextCompat.getColor(this@MainActivity, R.color.brand_primary))
-                    }
                 }
                 isClickable = !streaming
                 setOnClickListener {
@@ -944,7 +949,7 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
                 setTextColor(
                     ContextCompat.getColor(
                         this@MainActivity,
-                        if (isOnline) R.color.live_chip_fg else R.color.text_secondary,
+                        if (isOnline) R.color.online_fg else R.color.text_secondary,
                     ),
                 )
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
@@ -1051,17 +1056,25 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
             btnToggleMute.setTextColor(ContextCompat.getColor(this, R.color.text_primary))
         }
 
-        val levelMilli = if (streaming && !muted) {
-            (status.audioLevel * 1000f).roundToInt().coerceIn(0, 1000)
-        } else {
-            0
+        val effectiveLevel = if (streaming && !muted && !status.resolvingTarget) status.audioLevel else 0f
+        ledVuMeter.setLevel(effectiveLevel, muted)
+        tvMicLevelValue.text = when {
+            streaming && muted -> getString(R.string.chip_muted)
+            effectiveLevel <= 0.002f -> "-∞ dB"
+            else -> {
+                val db = (20.0 * log10(effectiveLevel.toDouble())).coerceIn(-48.0, 0.0)
+                String.format(Locale.US, "%.1f dB", db)
+            }
         }
-        progressMicLevel.progress = levelMilli
-        progressMicLevel.alpha = if (muted) 0.45f else 1f
-        tvMicLevelValue.text = if (streaming && muted) {
-            getString(R.string.chip_muted)
-        } else {
-            "${levelMilli / 10}%"
+
+        val dotColor = when {
+            !streaming -> ContextCompat.getColor(this, R.color.text_secondary)
+            muted || status.resolvingTarget -> ContextCompat.getColor(this, R.color.warn_text)
+            else -> ContextCompat.getColor(this, R.color.brand_primary)
+        }
+        viewStatusDot.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(dotColor)
         }
 
         if (streaming && status.latencyMs >= 0) {
@@ -1076,25 +1089,37 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
         tvPausedCall.visibility =
             if (streaming && status.pausedByCall) View.VISIBLE else View.GONE
 
+        val density = resources.displayMetrics.density
         if (streaming) {
             chipActiveCodec.visibility = View.VISIBLE
-            chipActiveCodec.text = getString(
+            val activeCodecLabel = getString(
                 if (status.activeCodec == AppPrefs.CODEC_OPUS) R.string.codec_opus else R.string.codec_pcm16,
             )
+            chipActiveCodec.text = activeCodecLabel
 
-            btnToggleStream.text = getString(R.string.action_stop_streaming)
-            btnToggleStream.setIconResource(android.R.drawable.ic_media_pause)
-            btnToggleStream.backgroundTintList =
-                ColorStateList.valueOf(ContextCompat.getColor(this, R.color.stop_bg))
-            btnToggleStream.setTextColor(ContextCompat.getColor(this, R.color.stop_fg))
-            btnToggleStream.iconTint =
-                ColorStateList.valueOf(ContextCompat.getColor(this, R.color.stop_fg))
+            btnToggleStream.contentDescription = getString(R.string.action_stop_streaming)
+            if (muted) {
+                btnToggleStream.setIconResource(R.drawable.ic_mic_off)
+                btnToggleStream.backgroundTintList =
+                    ColorStateList.valueOf(ContextCompat.getColor(this, R.color.warn_text))
+                btnToggleStream.iconTint = ColorStateList.valueOf(Color.WHITE)
+                btnToggleStream.strokeWidth = 0
+            } else {
+                btnToggleStream.setIconResource(R.drawable.ic_stat_mic)
+                btnToggleStream.backgroundTintList =
+                    ColorStateList.valueOf(ContextCompat.getColor(this, R.color.stop_bg))
+                btnToggleStream.iconTint = ColorStateList.valueOf(Color.WHITE)
+                btnToggleStream.strokeWidth = (4f * density).roundToInt()
+                btnToggleStream.strokeColor =
+                    ColorStateList.valueOf(ContextCompat.getColor(this, R.color.live_chip_bg))
+            }
 
             if (status.resolvingTarget) {
                 chipLiveState.text = getString(R.string.chip_connecting)
                 chipLiveState.chipBackgroundColor =
                     ColorStateList.valueOf(ContextCompat.getColor(this, R.color.chip_warn_bg))
                 chipLiveState.setTextColor(ContextCompat.getColor(this, R.color.chip_warn_fg))
+                tvHeroTarget.text = getString(R.string.chip_connecting)
                 tvStatusMessage.text = getString(R.string.status_connecting)
             } else if (muted) {
                 chipLiveState.text = getString(R.string.chip_muted)
@@ -1102,26 +1127,20 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
                     ColorStateList.valueOf(ContextCompat.getColor(this, R.color.chip_warn_bg))
                 chipLiveState.setTextColor(ContextCompat.getColor(this, R.color.chip_warn_fg))
             } else {
-                chipLiveState.text = getString(R.string.chip_live)
+                chipLiveState.text = getString(R.string.chip_on_air)
                 chipLiveState.chipBackgroundColor =
                     ColorStateList.valueOf(ContextCompat.getColor(this, R.color.live_chip_bg))
                 chipLiveState.setTextColor(ContextCompat.getColor(this, R.color.live_chip_fg))
             }
 
             if (!status.resolvingTarget) {
-                val channelLabel = getString(
-                    if ((cfg?.channels ?: selectedChannels()) == 1) R.string.label_mono else R.string.label_stereo,
-                )
-                val ms = cfg?.packetDurationMs ?: selectedDurationMs()
                 val targetDisplay = status.targetName.ifBlank {
                     status.activeTargetIp.ifBlank { cfg?.targetIp ?: etTargetIp.text?.toString().orEmpty() }
                 }
-                val port = cfg?.port ?: prefs.port
-                tvStatusMessage.text = if (muted) {
-                    getString(R.string.status_streaming_muted_fmt, targetDisplay, port, ms, channelLabel)
-                } else {
-                    getString(R.string.status_streaming_fmt, targetDisplay, port, ms, channelLabel)
-                }
+                tvHeroTarget.text = targetDisplay
+                val rttPart = if (status.latencyMs >= 0) "${status.latencyMs} ms" else "-- ms"
+                val micPart = status.activeInputName ?: getString(R.string.label_default_mic)
+                tvStatusMessage.text = "$activeCodecLabel · $rttPart · $micPart"
             }
 
             tvSessionId.visibility = if (status.sessionId != 0L) View.VISIBLE else View.GONE
@@ -1138,19 +1157,34 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
             mainHandler.removeCallbacks(uptimeRunnable)
             mainHandler.post(uptimeRunnable)
         } else {
-            btnToggleStream.text = getString(R.string.action_start_streaming)
+            btnToggleStream.contentDescription = getString(R.string.action_start_streaming)
             btnToggleStream.setIconResource(R.drawable.ic_stat_mic)
             btnToggleStream.backgroundTintList =
-                ColorStateList.valueOf(ContextCompat.getColor(this, R.color.brand_primary))
-            btnToggleStream.setTextColor(Color.WHITE)
-            btnToggleStream.iconTint = ColorStateList.valueOf(Color.WHITE)
+                ColorStateList.valueOf(ContextCompat.getColor(this, R.color.studio_surface2))
+            btnToggleStream.iconTint =
+                ColorStateList.valueOf(ContextCompat.getColor(this, R.color.text_primary))
+            btnToggleStream.strokeWidth = (2f * density).roundToInt()
+            btnToggleStream.strokeColor =
+                ColorStateList.valueOf(ContextCompat.getColor(this, R.color.studio_border))
 
             chipLiveState.text = getString(R.string.chip_idle)
             chipLiveState.chipBackgroundColor =
-                ColorStateList.valueOf(ContextCompat.getColor(this, R.color.chip_neutral_bg))
-            chipLiveState.setTextColor(ContextCompat.getColor(this, R.color.brand_primary))
+                ColorStateList.valueOf(ContextCompat.getColor(this, R.color.studio_surface2))
+            chipLiveState.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
 
-            tvStatusMessage.text = getString(R.string.status_ready)
+            val resolvedIdleTarget = when (
+                val res = PairedComputerStore.resolveTarget(
+                    paired = prefs.pairedComputers,
+                    onlineByHostId = onlineDesktops,
+                    preferredHostId = prefs.preferredHostId,
+                    explicitHostId = selectedHostId,
+                )
+            ) {
+                is TargetResolution.Resolved -> res.computer.name
+                else -> getString(R.string.header_title)
+            }
+            tvHeroTarget.text = if (prefs.manualModeEnabled) prefs.targetIp else resolvedIdleTarget
+            tvStatusMessage.text = getString(R.string.tap_to_start)
             tvSessionId.visibility = View.GONE
             chipActiveMic.visibility = View.GONE
             chipActiveCodec.visibility = View.GONE

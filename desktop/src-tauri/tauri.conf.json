@@ -13,8 +13,10 @@
     "windows": [
       {
         "title": "micOwireless Desktop",
-        "width": 980,
-        "height": 760
+        "width": 820,
+        "height": 600,
+        "minWidth": 680,
+        "minHeight": 500
       }
     ],
     "security": {

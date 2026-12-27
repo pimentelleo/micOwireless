@@ -1,19 +1,28 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="brand_primary">#7C8CFF</color>
-    <color name="brand_primary_dark">#090F26</color>
-    <color name="text_primary">#F1F5F9</color>
-    <color name="text_secondary">#CBD5E1</color>
-    <color name="input_box_bg">#CC1E293B</color>
-    <color name="error_text">#FCA5A5</color>
-    <color name="warn_text">#FCD34D</color>
-    <color name="chip_neutral_bg">#38818CF8</color>
-    <color name="chip_secure_bg">#386366F1</color>
-    <color name="chip_secure_fg">#E0E7FF</color>
-    <color name="chip_warn_bg">#38F59E0B</color>
-    <color name="chip_warn_fg">#FCD34D</color>
-    <color name="live_chip_bg">#3822C55E</color>
-    <color name="live_chip_fg">#86EFAC</color>
-    <color name="stop_bg">#DC2626</color>
+    <color name="studio_bg">#0E1014</color>
+    <color name="studio_surface">#171A21</color>
+    <color name="studio_surface2">#1F242E</color>
+    <color name="studio_border">#2A303C</color>
+    <color name="brand_primary">#EF4444</color>
+    <color name="brand_primary_dark">#0E1014</color>
+    <color name="text_primary">#F3F4F6</color>
+    <color name="text_secondary">#8B95A7</color>
+    <color name="input_box_bg">#1F242E</color>
+    <color name="error_text">#F87171</color>
+    <color name="warn_text">#F59E0B</color>
+    <color name="chip_neutral_bg">#1F242E</color>
+    <color name="chip_secure_bg">#2622C55E</color>
+    <color name="chip_secure_fg">#4ADE80</color>
+    <color name="chip_warn_bg">#26F59E0B</color>
+    <color name="chip_warn_fg">#FBBF24</color>
+    <color name="live_chip_bg">#29EF4444</color>
+    <color name="live_chip_fg">#F87171</color>
+    <color name="online_fg">#22C55E</color>
+    <color name="led_off">#242A36</color>
+    <color name="led_green">#22C55E</color>
+    <color name="led_amber">#F59E0B</color>
+    <color name="led_red">#EF4444</color>
+    <color name="stop_bg">#EF4444</color>
     <color name="stop_fg">#FFFFFF</color>
 </resources>
