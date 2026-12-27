@@ -39,6 +39,8 @@ import com.google.android.material.chip.Chip
 import com.google.android.material.chip.ChipGroup
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.textfield.TextInputEditText
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 import java.util.concurrent.Executors
 import kotlin.math.roundToInt
 
@@ -49,8 +51,15 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private lateinit var mainScroll: NestedScrollView
+    private lateinit var chipAppVersion: Chip
+    private lateinit var chipGroupTheme: ChipGroup
     private lateinit var chipGroupLanguage: ChipGroup
+    private lateinit var chipGroupTabs: ChipGroup
+    private lateinit var containerHome: View
+    private lateinit var containerAdvanced: View
+
     private lateinit var btnDiscover: MaterialButton
+    private lateinit var btnScanQr: MaterialButton
     private lateinit var progressDiscover: ProgressBar
     private lateinit var etTargetIp: TextInputEditText
     private lateinit var etPort: TextInputEditText
@@ -70,12 +79,14 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
     private lateinit var tvMicLevelValue: TextView
     private lateinit var progressMicLevel: ProgressBar
     private lateinit var chipLiveState: Chip
+    private lateinit var chipLatency: Chip
     private lateinit var chipPacketsSent: Chip
     private lateinit var chipStreamFormat: Chip
     private lateinit var chipUptime: Chip
     private lateinit var chipEncryption: Chip
     private lateinit var chipActiveMic: Chip
     private lateinit var tvStatusMessage: TextView
+    private lateinit var tvDesktopUnreachable: TextView
     private lateinit var tvSessionId: TextView
     private lateinit var tvErrorMessage: TextView
     private lateinit var btnBatteryOptimization: MaterialButton
@@ -144,7 +155,35 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
         refreshMicrophoneList()
     }
 
+    private val qrScanLauncher = registerForActivityResult(ScanContract()) { result ->
+        val contents = result.contents ?: return@registerForActivityResult
+        val parsed = PairingQr.parse(contents)
+        if (parsed == null) {
+            showError(getString(R.string.qr_scan_invalid))
+            return@registerForActivityResult
+        }
+        clearError()
+        hydrating = true
+        etTargetIp.setText(parsed.ip)
+        etPort.setText(parsed.port.toString())
+        swSecureMode.isChecked = parsed.secureMode
+        if (parsed.pairCode.isNotEmpty()) {
+            etPairCode.setText(parsed.pairCode)
+            prefs.pairCode = parsed.pairCode
+        }
+        hydrating = false
+        prefs.targetIp = parsed.ip
+        prefs.port = parsed.port
+        prefs.secureMode = parsed.secureMode
+        updateSecurityHint()
+        updateEncryptionChip(parsed.secureMode)
+        tvStatusMessage.text = getString(R.string.qr_scan_success)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
+        prefs = AppPrefs(this)
+        applyThemePreference(prefs.themeMode)
+
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
@@ -152,10 +191,10 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
-        prefs = AppPrefs(this)
         audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         bindViews()
         applyEdgeToEdgeInsets()
+        bindVersionChip()
         hydrateFromPrefs()
         refreshMicrophoneList()
         setupListeners()
@@ -186,7 +225,6 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
     override fun onDestroy() {
         mainHandler.removeCallbacksAndMessages(null)
         discoveryExecutor.shutdownNow()
-        // Do NOT stop StreamForegroundService here so streaming continues even if swiped from Recents.
         super.onDestroy()
     }
 
@@ -194,10 +232,35 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
         applyStatus(status)
     }
 
+    private fun applyThemePreference(mode: String) {
+        val desired = when (mode) {
+            AppPrefs.THEME_LIGHT -> AppCompatDelegate.MODE_NIGHT_NO
+            AppPrefs.THEME_DARK -> AppCompatDelegate.MODE_NIGHT_YES
+            else -> AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM
+        }
+        if (AppCompatDelegate.getDefaultNightMode() != desired) {
+            AppCompatDelegate.setDefaultNightMode(desired)
+        }
+    }
+
+    private fun bindVersionChip() {
+        val versionName = runCatching {
+            packageManager.getPackageInfo(packageName, 0).versionName
+        }.getOrNull()
+        chipAppVersion.text = if (!versionName.isNullOrBlank()) "v$versionName" else "v—"
+    }
+
     private fun bindViews() {
         mainScroll = findViewById(R.id.mainScroll)
+        chipAppVersion = findViewById(R.id.chipAppVersion)
+        chipGroupTheme = findViewById(R.id.chipGroupTheme)
         chipGroupLanguage = findViewById(R.id.chipGroupLanguage)
+        chipGroupTabs = findViewById(R.id.chipGroupTabs)
+        containerHome = findViewById(R.id.containerHome)
+        containerAdvanced = findViewById(R.id.containerAdvanced)
+
         btnDiscover = findViewById(R.id.btnDiscover)
+        btnScanQr = findViewById(R.id.btnScanQr)
         progressDiscover = findViewById(R.id.progressDiscover)
         etTargetIp = findViewById(R.id.etTargetIp)
         etPort = findViewById(R.id.etPort)
@@ -217,12 +280,14 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
         tvMicLevelValue = findViewById(R.id.tvMicLevelValue)
         progressMicLevel = findViewById(R.id.progressMicLevel)
         chipLiveState = findViewById(R.id.chipLiveState)
+        chipLatency = findViewById(R.id.chipLatency)
         chipPacketsSent = findViewById(R.id.chipPacketsSent)
         chipStreamFormat = findViewById(R.id.chipStreamFormat)
         chipUptime = findViewById(R.id.chipUptime)
         chipEncryption = findViewById(R.id.chipEncryption)
         chipActiveMic = findViewById(R.id.chipActiveMic)
         tvStatusMessage = findViewById(R.id.tvStatusMessage)
+        tvDesktopUnreachable = findViewById(R.id.tvDesktopUnreachable)
         tvSessionId = findViewById(R.id.tvSessionId)
         tvErrorMessage = findViewById(R.id.tvErrorMessage)
         btnBatteryOptimization = findViewById(R.id.btnBatteryOptimization)
@@ -260,6 +325,12 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
 
     private fun hydrateFromPrefs() {
         hydrating = true
+        val themeChipId = when (prefs.themeMode) {
+            AppPrefs.THEME_LIGHT -> R.id.chipThemeLight
+            AppPrefs.THEME_DARK -> R.id.chipThemeDark
+            else -> R.id.chipThemeAuto
+        }
+        chipGroupTheme.check(themeChipId)
         syncLanguageChips()
         etTargetIp.setText(prefs.targetIp)
         etPort.setText(prefs.port.toString())
@@ -288,6 +359,25 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
     }
 
     private fun setupListeners() {
+        chipGroupTabs.setOnCheckedStateChangeListener { _, _ ->
+            val showAdvanced = chipGroupTabs.checkedChipId == R.id.chipTabAdvanced
+            containerHome.visibility = if (showAdvanced) View.GONE else View.VISIBLE
+            containerAdvanced.visibility = if (showAdvanced) View.VISIBLE else View.GONE
+        }
+
+        chipGroupTheme.setOnCheckedStateChangeListener { _, _ ->
+            if (hydrating) return@setOnCheckedStateChangeListener
+            val newMode = when (chipGroupTheme.checkedChipId) {
+                R.id.chipThemeLight -> AppPrefs.THEME_LIGHT
+                R.id.chipThemeDark -> AppPrefs.THEME_DARK
+                else -> AppPrefs.THEME_AUTO
+            }
+            if (prefs.themeMode != newMode) {
+                prefs.themeMode = newMode
+                applyThemePreference(newMode)
+            }
+        }
+
         chipGroupLanguage.setOnCheckedStateChangeListener { _, _ ->
             if (hydrating) return@setOnCheckedStateChangeListener
             val newTags = when (chipGroupLanguage.checkedChipId) {
@@ -307,6 +397,17 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
         }
 
         btnDiscover.setOnClickListener { discoverDesktops() }
+        btnScanQr.setOnClickListener {
+            val options = ScanOptions().apply {
+                setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                setPrompt(getString(R.string.qr_scan_prompt))
+                setBeepEnabled(false)
+                setOrientationLocked(true)
+                setCaptureActivity(QrScanActivity::class.java)
+            }
+            qrScanLauncher.launch(options)
+        }
+
         btnRefreshMics.setOnClickListener {
             maybeRequestBluetoothPermission()
             refreshMicrophoneList()
@@ -506,6 +607,7 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
         clearError()
         discovering = true
         btnDiscover.isEnabled = false
+        btnScanQr.isEnabled = false
         progressDiscover.visibility = View.VISIBLE
         tvDiscoveredLabel.visibility = View.GONE
         chipGroupDesktops.removeAllViews()
@@ -518,6 +620,7 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
             mainHandler.post {
                 discovering = false
                 btnDiscover.isEnabled = !currentStatus.isStreaming
+                btnScanQr.isEnabled = !currentStatus.isStreaming
                 progressDiscover.visibility = View.GONE
                 result.onSuccess { desktops ->
                     renderDiscoveredDesktops(desktops)
@@ -582,6 +685,7 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
 
         val editable = !streaming
         btnDiscover.isEnabled = editable && !discovering
+        btnScanQr.isEnabled = editable && !discovering
         tilMicInput.isEnabled = editable
         dropdownMicInput.isEnabled = editable
         btnRefreshMics.isEnabled = editable
@@ -621,6 +725,16 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
         } else {
             "${levelMilli / 10}%"
         }
+
+        if (streaming && status.latencyMs >= 0) {
+            chipLatency.visibility = View.VISIBLE
+            chipLatency.text = getString(R.string.chip_latency_fmt, status.latencyMs)
+        } else {
+            chipLatency.visibility = View.GONE
+        }
+
+        tvDesktopUnreachable.visibility =
+            if (streaming && !status.desktopReachable) View.VISIBLE else View.GONE
 
         if (streaming) {
             btnToggleStream.text = getString(R.string.action_stop_streaming)

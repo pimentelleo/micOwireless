@@ -71,6 +71,8 @@ struct RuntimeMetrics {
     audio_level_milli: AtomicU32,
     output_sample_rate: AtomicU32,
     output_channels: AtomicU16,
+    last_rtt_ms: AtomicU32,
+    has_rtt: AtomicBool,
     known_device_names: Mutex<HashMap<String, String>>,
     connected_client: Mutex<Option<ConnectedClientState>>,
     last_error: Mutex<Option<String>>,
@@ -106,6 +108,7 @@ struct DesktopSettings {
     close_to_tray: bool,
     start_minimized: bool,
     language: String,
+    theme: String,
 }
 
 impl Default for DesktopSettings {
@@ -123,6 +126,7 @@ impl Default for DesktopSettings {
             close_to_tray: true,
             start_minimized: false,
             language: String::from("auto"),
+            theme: String::from("auto"),
         }
     }
 }
@@ -149,6 +153,9 @@ impl DesktopSettings {
         self.gain_percent = self.gain_percent.min(MAX_GAIN_PERCENT);
         if self.language != "auto" && self.language != "en" && self.language != "pt-BR" {
             self.language = String::from("auto");
+        }
+        if self.theme != "auto" && self.theme != "light" && self.theme != "dark" {
+            self.theme = String::from("auto");
         }
         self
     }
@@ -291,6 +298,7 @@ struct ReceiverStatus {
     audio_level: f32,
     output_sample_rate: u32,
     output_channels: u16,
+    latency_ms: Option<u32>,
     packets_received: usize,
     packets_dropped: usize,
     dropped_samples: usize,
@@ -333,15 +341,6 @@ struct FirewallStatus {
     discovery_port: u16,
     summary: String,
     fix_command: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct DiscoveryRequest {
-    kind: String,
-    protocol: String,
-    #[serde(default)]
-    device_name: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -1262,6 +1261,7 @@ fn start_receiver_internal(state: &AppState, config: ReceiverConfig) -> Result<(
 
     let discovery_stop = Arc::clone(&stop);
     let discovery_metrics = Arc::clone(&metrics);
+    let discovery_muted = Arc::clone(&state.muted);
     let discovery_port_config = config.port;
     let discovery_secure = config.secure_mode;
     let discovery_worker = thread::spawn(move || {
@@ -1269,6 +1269,7 @@ fn start_receiver_internal(state: &AppState, config: ReceiverConfig) -> Result<(
             discovery_stop,
             discovery_port_config,
             discovery_secure,
+            discovery_muted,
             discovery_metrics.clone(),
         ) {
             set_last_error(&discovery_metrics, error);
@@ -1393,6 +1394,14 @@ fn receiver_status(state: tauri::State<AppState>) -> Result<ReceiverStatus, Stri
         } else {
             0.0
         };
+        let latency_ms = if alive
+            && runtime.metrics.has_rtt.load(Ordering::Relaxed)
+            && connected_phone.as_ref().is_some_and(|p| p.connected)
+        {
+            Some(runtime.metrics.last_rtt_ms.load(Ordering::Relaxed))
+        } else {
+            None
+        };
         Ok(ReceiverStatus {
             running: alive,
             muted,
@@ -1400,6 +1409,7 @@ fn receiver_status(state: tauri::State<AppState>) -> Result<ReceiverStatus, Stri
             audio_level,
             output_sample_rate: runtime.metrics.output_sample_rate.load(Ordering::Relaxed),
             output_channels: runtime.metrics.output_channels.load(Ordering::Relaxed),
+            latency_ms,
             packets_received: runtime.metrics.packets_received.load(Ordering::Relaxed),
             packets_dropped: runtime.metrics.packets_dropped.load(Ordering::Relaxed),
             dropped_samples: runtime.metrics.dropped_samples.load(Ordering::Relaxed),
@@ -1422,6 +1432,7 @@ fn receiver_status(state: tauri::State<AppState>) -> Result<ReceiverStatus, Stri
             audio_level: 0.0,
             output_sample_rate: 0,
             output_channels: 0,
+            latency_ms: None,
             packets_received: 0,
             packets_dropped: 0,
             dropped_samples: 0,
@@ -1823,6 +1834,8 @@ fn run_receiver(
                             jitter.reset();
                             resampler.reset();
                             ordered_input.clear();
+                            metrics.has_rtt.store(false, Ordering::Relaxed);
+                            metrics.last_rtt_ms.store(0, Ordering::Relaxed);
                             if let Ok(mut output) = queue.lock() {
                                 output.clear();
                             }
@@ -1884,13 +1897,36 @@ fn run_receiver(
     }
 
     metrics.audio_level_milli.store(0, Ordering::Relaxed);
+    metrics.has_rtt.store(false, Ordering::Relaxed);
+    metrics.last_rtt_ms.store(0, Ordering::Relaxed);
     Ok(())
+}
+
+fn record_device_name(metrics: &RuntimeMetrics, source_ip: String, raw_name: Option<&str>) {
+    let Some(raw) = raw_name else {
+        return;
+    };
+    let clean_name: String = raw.trim().chars().take(64).collect();
+    if clean_name.is_empty() {
+        return;
+    }
+    if let Ok(mut names) = metrics.known_device_names.lock() {
+        names.insert(source_ip.clone(), clean_name.clone());
+    }
+    if let Ok(mut client) = metrics.connected_client.lock() {
+        if let Some(existing) = client.as_mut() {
+            if existing.ip == source_ip {
+                existing.device_name = Some(clean_name);
+            }
+        }
+    }
 }
 
 fn run_discovery_responder(
     stop: Arc<AtomicBool>,
     port: u16,
     secure_mode: bool,
+    muted: Arc<AtomicBool>,
     metrics: Arc<RuntimeMetrics>,
 ) -> Result<(), String> {
     let discovery_port = port
@@ -1912,44 +1948,65 @@ fn run_discovery_responder(
                     Err(_) => continue,
                 };
 
-                let request = match serde_json::from_str::<DiscoveryRequest>(request_text) {
+                let request = match serde_json::from_str::<serde_json::Value>(request_text) {
                     Ok(value) => value,
                     Err(_) => continue,
                 };
 
-                if request.kind != "discover" || request.protocol != PROTOCOL_NAME {
+                let protocol = request["protocol"].as_str().unwrap_or("");
+                if protocol != PROTOCOL_NAME {
                     continue;
                 }
+                let kind = request["kind"].as_str().unwrap_or("");
 
-                metrics.discovery_requests.fetch_add(1, Ordering::Relaxed);
-                if let Some(raw_name) = request.device_name {
-                    let clean_name: String = raw_name.trim().chars().take(64).collect();
-                    if !clean_name.is_empty() {
-                        let source_ip = source.ip().to_string();
-                        if let Ok(mut names) = metrics.known_device_names.lock() {
-                            names.insert(source_ip.clone(), clean_name.clone());
-                        }
-                        if let Ok(mut client) = metrics.connected_client.lock() {
-                            if let Some(existing) = client.as_mut() {
-                                if existing.ip == source_ip {
-                                    existing.device_name = Some(clean_name);
-                                }
-                            }
+                match kind {
+                    "discover" => {
+                        metrics.discovery_requests.fetch_add(1, Ordering::Relaxed);
+                        record_device_name(
+                            &metrics,
+                            source.ip().to_string(),
+                            request["deviceName"].as_str(),
+                        );
+
+                        let response = DiscoveryResponse {
+                            kind: "discover_response",
+                            protocol: PROTOCOL_NAME,
+                            name: "micOwireless Desktop",
+                            port,
+                            secure_required: secure_mode,
+                            ips: list_local_ipv4_internal(),
+                        };
+
+                        if let Ok(payload) = serde_json::to_vec(&response) {
+                            let _ = socket.send_to(&payload, source);
                         }
                     }
-                }
+                    "ping" => {
+                        let sent_at_ms = request["sentAtMs"].as_u64().unwrap_or(0);
+                        if let Some(rtt) = request["lastRttMs"].as_u64() {
+                            metrics
+                                .last_rtt_ms
+                                .store(rtt.min(9999) as u32, Ordering::Relaxed);
+                            metrics.has_rtt.store(true, Ordering::Relaxed);
+                        }
+                        record_device_name(
+                            &metrics,
+                            source.ip().to_string(),
+                            request["deviceName"].as_str(),
+                        );
 
-                let response = DiscoveryResponse {
-                    kind: "discover_response",
-                    protocol: PROTOCOL_NAME,
-                    name: "micOwireless Desktop",
-                    port,
-                    secure_required: secure_mode,
-                    ips: list_local_ipv4_internal(),
-                };
-
-                if let Ok(payload) = serde_json::to_vec(&response) {
-                    let _ = socket.send_to(&payload, source);
+                        let pong = serde_json::json!({
+                            "kind": "pong",
+                            "protocol": PROTOCOL_NAME,
+                            "sentAtMs": sent_at_ms,
+                            "running": true,
+                            "muted": muted.load(Ordering::Relaxed),
+                        });
+                        if let Ok(payload) = serde_json::to_vec(&pong) {
+                            let _ = socket.send_to(&payload, source);
+                        }
+                    }
+                    _ => {}
                 }
             }
             Err(error)
@@ -2689,10 +2746,12 @@ mod tests {
 
         let stop = Arc::new(AtomicBool::new(false));
         let stop_clone = Arc::clone(&stop);
+        let muted = Arc::new(AtomicBool::new(false));
         let metrics = Arc::new(RuntimeMetrics::default());
         let metrics_clone = Arc::clone(&metrics);
-        let worker =
-            thread::spawn(move || run_discovery_responder(stop_clone, base_port, true, metrics_clone));
+        let worker = thread::spawn(move || {
+            run_discovery_responder(stop_clone, base_port, true, muted, metrics_clone)
+        });
         thread::sleep(Duration::from_millis(150));
 
         let socket = UdpSocket::bind(("127.0.0.1", 0)).expect("bind requester");
@@ -2833,6 +2892,7 @@ mod tests {
         assert!(default_norm.close_to_tray);
         assert!(default_norm.pair_code.len() >= 6);
         assert_eq!(default_norm.language, "auto");
+        assert_eq!(default_norm.theme, "auto");
 
         let custom = DesktopSettings {
             port: 49500,
@@ -2847,6 +2907,7 @@ mod tests {
             close_to_tray: false,
             start_minimized: true,
             language: String::from("pt-BR"),
+            theme: String::from("dark"),
         };
         let temp_path = std::env::temp_dir().join(format!(
             "micowireless-settings-test-{}.json",
@@ -2858,5 +2919,65 @@ mod tests {
         let reloaded = load_settings_from_path(Some(&temp_path));
         let _ = std::fs::remove_file(&temp_path);
         assert_eq!(reloaded, normalized);
+    }
+
+    #[test]
+    fn discovery_responder_handles_ping_pong_and_rtt() {
+        let port_probe = UdpSocket::bind(("127.0.0.1", 0)).expect("bind probe");
+        let base_port = port_probe.local_addr().expect("probe addr").port();
+        drop(port_probe);
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_clone = Arc::clone(&stop);
+        let muted = Arc::new(AtomicBool::new(true));
+        let muted_clone = Arc::clone(&muted);
+        let metrics = Arc::new(RuntimeMetrics::default());
+        let metrics_clone = Arc::clone(&metrics);
+        let worker = thread::spawn(move || {
+            run_discovery_responder(stop_clone, base_port, true, muted_clone, metrics_clone)
+        });
+        thread::sleep(Duration::from_millis(150));
+
+        let socket = UdpSocket::bind(("127.0.0.1", 0)).expect("bind pinger");
+        socket
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .expect("timeout");
+
+        let ping = serde_json::json!({
+            "kind": "ping",
+            "protocol": PROTOCOL_NAME,
+            "sentAtMs": 123456,
+            "lastRttMs": 18,
+            "deviceName": "Galaxy S24"
+        });
+        let payload = serde_json::to_vec(&ping).expect("serialize ping");
+        socket
+            .send_to(&payload, ("127.0.0.1", base_port + DISCOVERY_PORT_OFFSET))
+            .expect("send ping");
+
+        let mut buffer = [0_u8; 2048];
+        let (size, _) = socket.recv_from(&mut buffer).expect("receive pong");
+        let pong: serde_json::Value =
+            serde_json::from_slice(&buffer[..size]).expect("decode pong");
+        assert_eq!(pong["kind"], "pong");
+        assert_eq!(pong["protocol"], PROTOCOL_NAME);
+        assert_eq!(pong["sentAtMs"], 123456);
+        assert_eq!(pong["running"], true);
+        assert_eq!(pong["muted"], true);
+        assert!(metrics.has_rtt.load(Ordering::Relaxed));
+        assert_eq!(metrics.last_rtt_ms.load(Ordering::Relaxed), 18);
+        assert_eq!(
+            metrics
+                .known_device_names
+                .lock()
+                .expect("names lock")
+                .get("127.0.0.1")
+                .map(String::as_str),
+            Some("Galaxy S24")
+        );
+
+        stop.store(true, Ordering::Relaxed);
+        let join_result = worker.join().expect("join worker");
+        assert!(join_result.is_ok(), "discovery worker should stop cleanly");
     }
 }

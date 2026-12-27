@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.MicOWireless" parent="Theme.Material3.Light.NoActionBar">
+    <style name="Theme.MicOWireless" parent="Theme.Material3.DayNight.NoActionBar">
         <item name="colorPrimary">@color/brand_primary</item>
         <item name="colorOnPrimary">#FFFFFF</item>
         <item name="colorError">@color/error_text</item>

@@ -4,6 +4,7 @@
     <color name="brand_primary_dark">#0D1B4C</color>
     <color name="text_primary">#101935</color>
     <color name="text_secondary">#32406D</color>
+    <color name="input_box_bg">#E6FFFFFF</color>
     <color name="error_text">#B91C1C</color>
     <color name="warn_text">#B45309</color>
     <color name="chip_neutral_bg">#244A61FF</color>

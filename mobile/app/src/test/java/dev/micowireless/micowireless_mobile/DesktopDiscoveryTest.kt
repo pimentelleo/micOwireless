@@ -62,4 +62,31 @@ class DesktopDiscoveryTest {
             ),
         )
     }
+
+    @Test
+    fun pingPong_roundtripSerializationAndParsing() {
+        val pingNoRtt = String(DesktopDiscovery.buildPingPayload(1001L, null), Charsets.UTF_8)
+        assertEquals("""{"kind":"ping","protocol":"mow2","sentAtMs":1001}""", pingNoRtt)
+
+        val pingFull = String(
+            DesktopDiscovery.buildPingPayload(2020L, 14, """Pixel "9""""),
+            Charsets.UTF_8,
+        )
+        assertEquals(
+            """{"kind":"ping","protocol":"mow2","sentAtMs":2020,"lastRttMs":14,"deviceName":"Pixel \"9\""}""",
+            pingFull,
+        )
+
+        val pong = DesktopDiscovery.parsePongPayload(
+            """{"kind":"pong","protocol":"mow2","sentAtMs":2020,"running":true,"muted":true}""",
+        )
+        assertNotNull(pong)
+        assertEquals(2020L, pong!!.sentAtMs)
+        assertTrue(pong.running)
+        assertTrue(pong.muted)
+
+        assertNull(DesktopDiscovery.parsePongPayload("""{"kind":"discover_response","protocol":"mow2","port":49000}"""))
+        assertNull(DesktopDiscovery.parsePongPayload("""{"kind":"pong","protocol":"mow1","sentAtMs":2020}"""))
+        assertNull(DesktopDiscovery.parsePongPayload("invalid"))
+    }
 }

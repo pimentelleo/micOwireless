@@ -9,6 +9,8 @@ object DesktopDiscovery {
     const val PROTOCOL_NAME = "mow2"
     const val DISCOVERY_REQUEST_KIND = "discover"
     const val DISCOVERY_RESPONSE_KIND = "discover_response"
+    const val PING_KIND = "ping"
+    const val PONG_KIND = "pong"
     const val DISCOVERY_PORT_OFFSET = 1
     private const val MAX_RESPONSE_BYTES = 4096
 
@@ -18,6 +20,46 @@ object DesktopDiscovery {
         val port: Int,
         val secureRequired: Boolean,
     )
+
+    data class PongResponse(
+        val sentAtMs: Long,
+        val running: Boolean,
+        val muted: Boolean,
+    )
+
+    fun buildPingPayload(
+        sentAtMs: Long,
+        lastRttMs: Int?,
+        deviceName: String? = null,
+    ): ByteArray {
+        val sb = StringBuilder(96)
+        sb.append("""{"kind":"$PING_KIND","protocol":"$PROTOCOL_NAME","sentAtMs":$sentAtMs""")
+        if (lastRttMs != null && lastRttMs >= 0) {
+            sb.append(""","lastRttMs":$lastRttMs""")
+        }
+        val cleanName = deviceName?.trim()?.take(64).orEmpty()
+        if (cleanName.isNotEmpty()) {
+            sb.append(""","deviceName":"${escapeJsonString(cleanName)}"""")
+        }
+        sb.append('}')
+        return sb.toString().toByteArray(Charsets.UTF_8)
+    }
+
+    fun parsePongPayload(jsonText: String): PongResponse? {
+        val trimmed = jsonText.trim()
+        if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) {
+            return null
+        }
+        val kind = extractJsonString(trimmed, "kind") ?: return null
+        val protocol = extractJsonString(trimmed, "protocol") ?: return null
+        if (kind != PONG_KIND || protocol != PROTOCOL_NAME) {
+            return null
+        }
+        val sentAtMs = extractJsonLong(trimmed, "sentAtMs") ?: return null
+        val running = extractJsonBoolean(trimmed, "running") ?: true
+        val muted = extractJsonBoolean(trimmed, "muted") ?: false
+        return PongResponse(sentAtMs = sentAtMs, running = running, muted = muted)
+    }
 
     fun buildRequestPayload(deviceName: String? = null): ByteArray {
         val cleanName = deviceName?.trim()?.take(64).orEmpty()
@@ -108,6 +150,11 @@ object DesktopDiscovery {
     private fun extractJsonInt(json: String, key: String): Int? {
         val pattern = Regex(""""${Regex.escape(key)}"\s*:\s*(-?\d+)\b""")
         return pattern.find(json)?.groupValues?.get(1)?.toIntOrNull()
+    }
+
+    private fun extractJsonLong(json: String, key: String): Long? {
+        val pattern = Regex(""""${Regex.escape(key)}"\s*:\s*(-?\d+)\b""")
+        return pattern.find(json)?.groupValues?.get(1)?.toLongOrNull()
     }
 
     private fun extractJsonBoolean(json: String, key: String): Boolean? {

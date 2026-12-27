@@ -112,6 +112,8 @@ class StreamForegroundService : Service() {
         val isStreaming: Boolean,
         val isMuted: Boolean,
         val audioLevel: Float,
+        val latencyMs: Int,
+        val desktopReachable: Boolean,
         val packetsSent: Long,
         val sessionId: Long,
         val startedAtMs: Long,
@@ -122,6 +124,9 @@ class StreamForegroundService : Service() {
 
     private val workerRunning = AtomicBoolean(false)
     private var workerThread: Thread? = null
+    private var heartbeatThread: Thread? = null
+    @Volatile
+    private var heartbeatSocket: DatagramSocket? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var activeConfig: StreamConfig? = null
@@ -146,6 +151,7 @@ class StreamForegroundService : Service() {
                     val manager = getSystemService(NotificationManager::class.java)
                     manager?.notify(NOTIFICATION_ID, buildNotification(cfg))
                 }
+                StreamTileService.requestRefresh(this)
                 notifyStateChanged()
                 return if (isStreaming.get()) START_STICKY else START_NOT_STICKY
             }
@@ -202,6 +208,8 @@ class StreamForegroundService : Service() {
         packetsSent.set(0L)
         isMuted.set(false)
         audioLevelMilli.set(0)
+        latencyMs.set(-1)
+        desktopReachable.set(true)
         sessionId = generatePositiveSessionId()
         startedAtMs = System.currentTimeMillis()
         isStreaming.set(true)
@@ -210,6 +218,7 @@ class StreamForegroundService : Service() {
         promoteForeground(config)
         acquireWakeLock()
         acquireWifiLock()
+        StreamTileService.requestRefresh(this)
         notifyStateChanged()
         startWorker(config)
         return START_STICKY
@@ -234,11 +243,14 @@ class StreamForegroundService : Service() {
         releaseWakeLock()
         releaseWifiLock()
         audioLevelMilli.set(0)
+        latencyMs.set(-1)
+        desktopReachable.set(true)
         isMuted.set(false)
         if (isStreaming.getAndSet(false)) {
             sessionId = 0L
             startedAtMs = 0L
             activeInputName = null
+            StreamTileService.requestRefresh(this)
             notifyStateChanged()
         }
         super.onDestroy()
@@ -267,10 +279,32 @@ class StreamForegroundService : Service() {
         }, "MicOWirelessAudioThread")
         workerThread = thread
         thread.start()
+
+        if (config.port in 1..65534) {
+            val hbThread = Thread({
+                runHeartbeatLoop(config)
+            }, "MicOWirelessHeartbeatThread")
+            heartbeatThread = hbThread
+            hbThread.start()
+        }
     }
 
     private fun stopWorker() {
         workerRunning.set(false)
+        runCatching { heartbeatSocket?.close() }
+        heartbeatSocket = null
+
+        val hbThread = heartbeatThread
+        heartbeatThread = null
+        if (hbThread != null && hbThread !== Thread.currentThread()) {
+            hbThread.interrupt()
+            try {
+                hbThread.join(1_000L)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+        }
+
         val thread = workerThread
         workerThread = null
         if (thread != null && thread !== Thread.currentThread()) {
@@ -279,6 +313,75 @@ class StreamForegroundService : Service() {
                 thread.join(1_500L)
             } catch (_: InterruptedException) {
                 Thread.currentThread().interrupt()
+            }
+        }
+    }
+
+    private fun runHeartbeatLoop(config: StreamConfig) {
+        val targetAddress = runCatching { InetAddress.getByName(config.targetIp) }.getOrNull() ?: return
+        val discoveryPort = config.port + DesktopDiscovery.DISCOVERY_PORT_OFFSET
+        val manufacturer = Build.MANUFACTURER.orEmpty().trim()
+        val model = Build.MODEL.orEmpty().trim()
+        val deviceName = when {
+            model.isEmpty() -> manufacturer.ifEmpty { "Android phone" }
+            manufacturer.isEmpty() || model.startsWith(manufacturer, ignoreCase = true) -> model
+            else -> "${manufacturer.replaceFirstChar { it.uppercaseChar() }} $model"
+        }
+
+        val socket = runCatching { DatagramSocket() }.getOrNull() ?: return
+        heartbeatSocket = socket
+        var missedPings = 0
+        val recvBuffer = ByteArray(1024)
+
+        try {
+            socket.soTimeout = 1_000
+            while (workerRunning.get() && !Thread.currentThread().isInterrupted) {
+                val sentAt = SystemClock.elapsedRealtime()
+                val lastRtt = latencyMs.get().takeIf { it >= 0 }
+                val payload = DesktopDiscovery.buildPingPayload(sentAt, lastRtt, deviceName)
+                runCatching {
+                    socket.send(DatagramPacket(payload, payload.size, targetAddress, discoveryPort))
+                }
+
+                val packet = DatagramPacket(recvBuffer, recvBuffer.size)
+                val gotPong = try {
+                    socket.receive(packet)
+                    val text = String(packet.data, packet.offset, packet.length, Charsets.UTF_8)
+                    val pong = DesktopDiscovery.parsePongPayload(text)
+                    pong != null && pong.sentAtMs == sentAt
+                } catch (_: Exception) {
+                    false
+                }
+
+                if (!workerRunning.get()) break
+
+                if (gotPong) {
+                    val rtt = (SystemClock.elapsedRealtime() - sentAt).coerceIn(0L, 9_999L).toInt()
+                    missedPings = 0
+                    latencyMs.set(rtt)
+                    desktopReachable.set(true)
+                    notifyStateChanged()
+                } else {
+                    missedPings += 1
+                    if (missedPings >= 3) {
+                        val changed = desktopReachable.getAndSet(false) || latencyMs.get() >= 0
+                        latencyMs.set(-1)
+                        if (changed) {
+                            notifyStateChanged()
+                        }
+                    }
+                }
+
+                try {
+                    Thread.sleep(1_500L)
+                } catch (_: InterruptedException) {
+                    break
+                }
+            }
+        } finally {
+            runCatching { socket.close() }
+            if (heartbeatSocket === socket) {
+                heartbeatSocket = null
             }
         }
     }
@@ -517,11 +620,14 @@ class StreamForegroundService : Service() {
         isStreaming.set(false)
         isMuted.set(false)
         audioLevelMilli.set(0)
+        latencyMs.set(-1)
+        desktopReachable.set(true)
         sessionId = 0L
         startedAtMs = 0L
         activeInputName = null
         activeConfig = null
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        StreamTileService.requestRefresh(this)
         notifyStateChanged()
         if (stopId != null) {
             stopSelf(stopId)
@@ -682,6 +788,8 @@ class StreamForegroundService : Service() {
         private val isStreaming = AtomicBoolean(false)
         private val isMuted = AtomicBoolean(false)
         private val audioLevelMilli = AtomicInteger(0)
+        private val latencyMs = AtomicInteger(-1)
+        private val desktopReachable = AtomicBoolean(true)
         private val packetsSent = AtomicLong(0L)
 
         @Volatile
@@ -711,10 +819,14 @@ class StreamForegroundService : Service() {
             val streaming = isStreaming.get()
             val muted = isMuted.get()
             val level = if (streaming && !muted) audioLevelMilli.get() / 1000f else 0f
+            val rtt = if (streaming) latencyMs.get() else -1
+            val reachable = if (streaming) desktopReachable.get() else true
             return StreamStatus(
                 isStreaming = streaming,
                 isMuted = muted,
                 audioLevel = level,
+                latencyMs = rtt,
+                desktopReachable = reachable,
                 packetsSent = packetsSent.get(),
                 sessionId = sessionId,
                 startedAtMs = startedAtMs,

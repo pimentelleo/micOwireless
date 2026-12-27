@@ -491,7 +491,7 @@ jobs:
           cd release-assets
           find windows mobile -type f \( -name '*.msi' -o -name '*.exe' -o -name '*.zip' -o -name '*.apk' \) | sort | while read -r file; do
             hash="$(sha256sum "${file}" | awk '{print $1}')"
-            echo "${hash}  $(basename "${file}")"
+            echo "${hash}  $(basename "${file}" | tr ' ' '.')"
           done > SHA256SUMS.txt
           cat SHA256SUMS.txt
 

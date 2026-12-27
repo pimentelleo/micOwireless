@@ -1,5 +1,6 @@
 export type LanguagePref = "auto" | "en" | "pt-BR";
 export type ResolvedLanguage = "en" | "pt-BR";
+export type ThemePref = "auto" | "light" | "dark";
 
 export function resolveLanguage(pref: LanguagePref): ResolvedLanguage {
   if (pref === "en" || pref === "pt-BR") {
@@ -14,6 +15,9 @@ export type Translation = {
   langAuto: string;
   langPt: string;
   langEn: string;
+  themeAuto: string;
+  themeLight: string;
+  themeDark: string;
   portableBadge: string;
   checkUpdates: string;
   checkingUpdates: string;
@@ -30,6 +34,24 @@ export type Translation = {
   openReleasePage: string;
   installUpdate: string;
   later: string;
+
+  tabHome: string;
+  tabSettings: string;
+  tabDiagnostics: string;
+
+  alertFixNow: string;
+  alertOpenSettings: string;
+  alertOpenDiagnostics: string;
+
+  pairQrTitle: string;
+  pairQrSubtitle: string;
+  showQr: string;
+  hideQr: string;
+  qrIpLabel: string;
+  qrNoLanIp: string;
+  copyPairCode: string;
+  copied: string;
+  latencyChip: string;
 
   virtualMicTitle: string;
   virtualMicReady: string;
@@ -121,6 +143,7 @@ export type Translation = {
   statusTitle: string;
   live: string;
   idle: string;
+  waiting: string;
   packetsIn: string;
   discoveryPings: string;
   packetsDropped: string;
@@ -146,10 +169,13 @@ export type Translation = {
 };
 
 const en: Translation = {
-  subtitle: "Encrypted wireless audio receiver with discovery + jitter-tolerant playback.",
+  subtitle: "Encrypted wireless microphone receiver for Windows.",
   langAuto: "Auto",
   langPt: "PT-BR",
   langEn: "EN",
+  themeAuto: "Auto",
+  themeLight: "Light",
+  themeDark: "Dark",
   portableBadge: "Portable",
   checkUpdates: "Check for Updates",
   checkingUpdates: "Checking…",
@@ -166,6 +192,24 @@ const en: Translation = {
   openReleasePage: "Open Release Page",
   installUpdate: "Download & Install Update",
   later: "Later",
+
+  tabHome: "Home",
+  tabSettings: "Settings",
+  tabDiagnostics: "Diagnostics",
+
+  alertFixNow: "Fix now",
+  alertOpenSettings: "Open Settings",
+  alertOpenDiagnostics: "Open Diagnostics",
+
+  pairQrTitle: "Quick Pairing",
+  pairQrSubtitle: "Scan with the Android app to fill IP, port, security mode, and pair code instantly.",
+  showQr: "Show QR Code",
+  hideQr: "Hide QR Code",
+  qrIpLabel: "Network IP for QR",
+  qrNoLanIp: "No LAN IPv4 detected. Connect PC and phone to the same Wi-Fi.",
+  copyPairCode: "Copy Code",
+  copied: "Copied!",
+  latencyChip: "Latency",
 
   virtualMicTitle: "Virtual Microphone (VB-CABLE)",
   virtualMicReady: "Ready",
@@ -188,12 +232,12 @@ const en: Translation = {
   vbCableInstalledDefaultWarn:
     "VB-CABLE setup finished, and Windows switched your default playback device to it. Open Windows Sound Settings to restore your speakers/headphones.",
 
-  connectionTitle: "Connection & Live Controls",
+  connectionTitle: "Live Microphone",
   udpPortLabel: "UDP Port",
-  discoveryPortHint: "Mobile discovery scans UDP",
+  discoveryPortHint: "Mobile discovery & heartbeat listen on UDP",
   outputDeviceLabel: "Output Device",
   defaultSystemOutput: "Default system output",
-  refreshDevices: "Refresh Devices",
+  refreshDevices: "Refresh",
   speakerWarnTitle: "Selected output is not a virtual cable",
   speakerWarnBody:
     "Routing phone audio directly to speakers can cause echo/feedback and will not appear as a microphone in Discord or Meet. Select a virtual cable (e.g. CABLE Input).",
@@ -242,7 +286,7 @@ const en: Translation = {
   unencrypted: "Unencrypted",
   sessionLabel: "Session",
   waitingPhone: (port) => `Waiting for phone connection on UDP ${port}…`,
-  waitingPhoneFirewallHint: " No packets received yet — check Windows Firewall below.",
+  waitingPhoneFirewallHint: " No packets received yet — check Windows Firewall.",
   startToAcceptPhone: "Start receiver to accept phone connections.",
 
   firewallTitle: "Windows Firewall & Diagnostics",
@@ -260,9 +304,10 @@ const en: Translation = {
   fwManualSummary: "Manual PowerShell command (Admin)",
   fwUpdatedNotice: (p, d) => `Windows Firewall rules updated for UDP ${p} and ${d}.`,
 
-  statusTitle: "Receiver Status",
+  statusTitle: "Receiver Telemetry",
   live: "Live",
   idle: "Idle",
+  waiting: "Waiting",
   packetsIn: "Packets In",
   discoveryPings: "Discovery Pings",
   packetsDropped: "Packets Dropped",
@@ -274,9 +319,9 @@ const en: Translation = {
   jitterChip: "Jitter",
   bufferChip: "Buffer",
 
-  noticeInitial: "Start receiver, then use Discover in the mobile app.",
+  noticeInitial: "Start receiver, then scan the QR code or tap Discover in the mobile app.",
   noticeReceiverOnline: (p, s, m, b, d) =>
-    `Receiver online on UDP ${p} (jitter ${s}/${m}, buffer ${b} ms). Discovery listens on UDP ${d}.`,
+    `Receiver online on UDP ${p} (jitter ${s}/${m}, buffer ${b} ms). Discovery/heartbeat on UDP ${d}.`,
   noticeReceiverStopped: "Receiver stopped.",
   noticeDevicesRefreshed: "Output devices refreshed.",
 
@@ -289,12 +334,15 @@ const en: Translation = {
 };
 
 const ptBR: Translation = {
-  subtitle: "Receptor de áudio sem fio criptografado com descoberta em LAN e proteção contra jitter.",
+  subtitle: "Receptor de microfone sem fio criptografado para Windows.",
   langAuto: "Auto",
   langPt: "PT-BR",
   langEn: "EN",
+  themeAuto: "Auto",
+  themeLight: "Claro",
+  themeDark: "Escuro",
   portableBadge: "Portátil",
-  checkUpdates: "Buscar Atualizações",
+  checkUpdates: "Atualizações",
   checkingUpdates: "Verificando…",
   updateAvailableTitle: (v) => `Atualização Disponível — v${v}`,
   updateAvailableBodyFallback: (v) => `Uma nova versão (v${v}) está pronta para instalar.`,
@@ -306,9 +354,27 @@ const ptBR: Translation = {
   updateFailed: (err) => `Falha na atualização: ${err}`,
   updatingPercent: (p) => `Atualizando… ${p}%`,
   updatingGeneric: "Atualizando…",
-  openReleasePage: "Abrir Página da Release",
+  openReleasePage: "Abrir Release",
   installUpdate: "Baixar e Instalar",
   later: "Depois",
+
+  tabHome: "Principal",
+  tabSettings: "Configurações",
+  tabDiagnostics: "Diagnóstico",
+
+  alertFixNow: "Resolver agora",
+  alertOpenSettings: "Ver Configurações",
+  alertOpenDiagnostics: "Ver Diagnóstico",
+
+  pairQrTitle: "Pareamento Rápido",
+  pairQrSubtitle: "Escaneie no app Android para preencher IP, porta, modo seguro e código na hora.",
+  showQr: "Mostrar QR Code",
+  hideQr: "Ocultar QR Code",
+  qrIpLabel: "IP de rede para o QR",
+  qrNoLanIp: "Nenhum IPv4 de rede local detectado. Conecte PC e celular no mesmo Wi-Fi.",
+  copyPairCode: "Copiar",
+  copied: "Copiado!",
+  latencyChip: "Latência",
 
   virtualMicTitle: "Microfone Virtual (VB-CABLE)",
   virtualMicReady: "Pronto",
@@ -331,9 +397,9 @@ const ptBR: Translation = {
   vbCableInstalledDefaultWarn:
     "VB-CABLE instalado, mas o Windows trocou sua saída padrão para ele. Abra as Configurações de Som para restaurar seu fone/alto-falante.",
 
-  connectionTitle: "Conexão e Controles ao Vivo",
+  connectionTitle: "Microfone ao Vivo",
   udpPortLabel: "Porta UDP",
-  discoveryPortHint: "A descoberta no celular usa UDP",
+  discoveryPortHint: "Descoberta e heartbeat escutam em UDP",
   outputDeviceLabel: "Dispositivo de Saída",
   defaultSystemOutput: "Saída padrão do sistema",
   refreshDevices: "Atualizar",
@@ -385,7 +451,7 @@ const ptBR: Translation = {
   unencrypted: "Sem criptografia",
   sessionLabel: "Sessão",
   waitingPhone: (port) => `Aguardando conexão do celular em UDP ${port}…`,
-  waitingPhoneFirewallHint: " Nenhum pacote recebido ainda — confira o Firewall do Windows abaixo.",
+  waitingPhoneFirewallHint: " Nenhum pacote recebido ainda — confira o Firewall do Windows.",
   startToAcceptPhone: "Inicie o receptor para aceitar conexões do celular.",
 
   firewallTitle: "Firewall do Windows e Diagnóstico",
@@ -403,9 +469,10 @@ const ptBR: Translation = {
   fwManualSummary: "Comando PowerShell manual (Admin)",
   fwUpdatedNotice: (p, d) => `Regras do Firewall do Windows atualizadas para UDP ${p} e ${d}.`,
 
-  statusTitle: "Status do Receptor",
+  statusTitle: "Telemetria do Receptor",
   live: "Ao vivo",
   idle: "Parado",
+  waiting: "Aguardando",
   packetsIn: "Pacotes Recebidos",
   discoveryPings: "Pings de Descoberta",
   packetsDropped: "Pacotes Descartados",
@@ -417,9 +484,9 @@ const ptBR: Translation = {
   jitterChip: "Jitter",
   bufferChip: "Buffer",
 
-  noticeInitial: "Inicie o receptor e depois toque em Descobrir no app do celular.",
+  noticeInitial: "Inicie o receptor e escaneie o QR Code ou toque em Descobrir no celular.",
   noticeReceiverOnline: (p, s, m, b, d) =>
-    `Receptor online em UDP ${p} (jitter ${s}/${m}, buffer ${b} ms). Descoberta em UDP ${d}.`,
+    `Receptor online em UDP ${p} (jitter ${s}/${m}, buffer ${b} ms). Descoberta/heartbeat em UDP ${d}.`,
   noticeReceiverStopped: "Receptor parado.",
   noticeDevicesRefreshed: "Lista de dispositivos de saída atualizada.",
 
