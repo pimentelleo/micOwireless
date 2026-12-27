@@ -63,11 +63,36 @@ export type Translation = {
   virtualMicRebootHint: string;
   virtualMicCreditPrefix: string;
   virtualMicCreditLink: string;
+  openVbCablePage: string;
   installVbCable: string;
   installingVbCable: string;
   openSoundSettings: string;
   vbCableInstalledNotice: string;
   vbCableInstalledDefaultWarn: string;
+
+  usbTitle: string;
+  usbReady: string;
+  usbConnected: string;
+  usbNotConnected: string;
+  usbNoAdb: string;
+  usbSubtitle: string;
+  usbConnectBtn: string;
+  usbConnecting: string;
+  usbRefreshBtn: string;
+  usbDownloadAdb: string;
+  usbDownloadingAdb: string;
+  usbOpenAdbLink: string;
+  usbTetheringFound: (ips: string) => string;
+  usbDevicesDetected: (devices: string) => string;
+  usbTunnelActiveNotice: (port: number) => string;
+  usbAdbInstalledNotice: string;
+  usbHint: string;
+
+  codecOpus: string;
+  codecPcm16: string;
+  transportWifi: string;
+  transportUsb: string;
+  storeBadge: string;
 
   connectionTitle: string;
   udpPortLabel: string;
@@ -139,6 +164,7 @@ export type Translation = {
   fwWaitingUac: string;
   fwManualSummary: string;
   fwUpdatedNotice: (port: number, discPort: number) => string;
+  fwSummaryByReason: (reason: string, netCat: string, port: number, discPort: number) => string;
 
   statusTitle: string;
   live: string;
@@ -224,6 +250,7 @@ const en: Translation = {
     "Tip: After installing or updating VB-CABLE, restarting Windows is recommended so every app recognizes the new virtual microphone.",
   virtualMicCreditPrefix: "VB-CABLE is free donationware developed by VB-Audio — ",
   virtualMicCreditLink: "vb-cable.com",
+  openVbCablePage: "Open VB-CABLE Website",
   installVbCable: "Install VB-CABLE (Admin)",
   installingVbCable: "Downloading & installing…",
   openSoundSettings: "Open Windows Sound Settings",
@@ -231,6 +258,30 @@ const en: Translation = {
     "VB-CABLE setup finished. Restart Windows if the new microphone does not appear yet.",
   vbCableInstalledDefaultWarn:
     "VB-CABLE setup finished, and Windows switched your default playback device to it. Open Windows Sound Settings to restore your speakers/headphones.",
+
+  usbTitle: "USB Cable Mode (ADB / Tethering)",
+  usbReady: "Tunnel Ready",
+  usbConnected: "Device Found",
+  usbNotConnected: "No USB Device",
+  usbNoAdb: "ADB Missing",
+  usbSubtitle: "Ultra-low latency over USB cable without relying on Wi-Fi.",
+  usbConnectBtn: "Connect via USB (ADB)",
+  usbConnecting: "Setting up tunnel…",
+  usbRefreshBtn: "Refresh USB",
+  usbDownloadAdb: "Download Platform-Tools",
+  usbDownloadingAdb: "Downloading…",
+  usbOpenAdbLink: "Get Platform-Tools",
+  usbTetheringFound: (ips) => `USB Tethering detected: ${ips} (use this IP on Android without ADB).`,
+  usbDevicesDetected: (devices) => `USB device(s): ${devices}`,
+  usbTunnelActiveNotice: (port) => `USB tunnel active (adb reverse tcp:${port}). Select USB mode on Android and tap Start.`,
+  usbAdbInstalledNotice: "Android Platform-Tools installed. Connect your phone with USB Debugging enabled.",
+  usbHint: "Requires USB Debugging enabled on Android (or use USB Tethering without ADB).",
+
+  codecOpus: "Opus",
+  codecPcm16: "PCM16",
+  transportWifi: "Wi-Fi (UDP)",
+  transportUsb: "USB (TCP)",
+  storeBadge: "Store",
 
   connectionTitle: "Live Microphone",
   udpPortLabel: "UDP Port",
@@ -303,6 +354,22 @@ const en: Translation = {
   fwWaitingUac: "Waiting for UAC…",
   fwManualSummary: "Manual PowerShell command (Admin)",
   fwUpdatedNotice: (p, d) => `Windows Firewall rules updated for UDP ${p} and ${d}.`,
+  fwSummaryByReason: (reason, netCat, p, d) => {
+    switch (reason) {
+      case "blocked_rule":
+        return `An explicit Windows Firewall Block rule is blocking micOwireless Desktop. Click 'Allow in Firewall (Admin)' to replace it and open UDP ${p}/${d}.`;
+      case "firewall_disabled":
+        return `Windows Firewall is disabled on the ${netCat} profile. UDP ${p}/${d} are not blocked by Windows Firewall.`;
+      case "allowed_public":
+        return `Inbound UDP ${p}/${d} rule found, but your network profile is Public. Switching Wi-Fi to Private in Windows Settings improves LAN discovery reliability.`;
+      case "allowed_private":
+        return `Windows Firewall allows inbound traffic for micOwireless on UDP ${p}/${d} (${netCat} network).`;
+      case "unsupported_os":
+        return "Automatic firewall inspection is only supported on Windows.";
+      default:
+        return `No inbound allow rule was found for UDP ${p}/${d} or this executable. If your phone cannot discover or stream, click 'Allow in Firewall (Admin)'.`;
+    }
+  },
 
   statusTitle: "Receiver Telemetry",
   live: "Live",
@@ -389,6 +456,7 @@ const ptBR: Translation = {
     "Dica: Após instalar ou atualizar o VB-CABLE, recomenda-se reiniciar o Windows para que todos os aplicativos reconheçam o microfone virtual.",
   virtualMicCreditPrefix: "VB-CABLE é donationware gratuito desenvolvido pela VB-Audio — ",
   virtualMicCreditLink: "vb-cable.com",
+  openVbCablePage: "Abrir Site do VB-CABLE",
   installVbCable: "Instalar VB-CABLE (Admin)",
   installingVbCable: "Baixando e instalando…",
   openSoundSettings: "Abrir Configurações de Som",
@@ -396,6 +464,30 @@ const ptBR: Translation = {
     "Instalação do VB-CABLE concluída. Reinicie o Windows se o novo microfone ainda não aparecer.",
   vbCableInstalledDefaultWarn:
     "VB-CABLE instalado, mas o Windows trocou sua saída padrão para ele. Abra as Configurações de Som para restaurar seu fone/alto-falante.",
+
+  usbTitle: "Modo Cabo USB (ADB / Ancoragem)",
+  usbReady: "Túnel Ativo",
+  usbConnected: "Aparelho Detectado",
+  usbNotConnected: "Sem Aparelho USB",
+  usbNoAdb: "ADB Ausente",
+  usbSubtitle: "Latência mínima pelo cabo USB, sem depender do Wi-Fi.",
+  usbConnectBtn: "Conectar via USB (ADB)",
+  usbConnecting: "Criando túnel…",
+  usbRefreshBtn: "Atualizar USB",
+  usbDownloadAdb: "Baixar Platform-Tools",
+  usbDownloadingAdb: "Baixando…",
+  usbOpenAdbLink: "Abrir Platform-Tools",
+  usbTetheringFound: (ips) => `Ancoragem USB detectada: ${ips} (use este IP no Android sem ADB).`,
+  usbDevicesDetected: (devices) => `Aparelho(s) USB: ${devices}`,
+  usbTunnelActiveNotice: (port) => `Túnel USB ativo (adb reverse tcp:${port}). Selecione o modo USB no Android e toque em Iniciar.`,
+  usbAdbInstalledNotice: "Android Platform-Tools instalado. Conecte o celular com Depuração USB ativada.",
+  usbHint: "Requer Depuração USB ativada no Android (ou use Ancoragem USB sem ADB).",
+
+  codecOpus: "Opus",
+  codecPcm16: "PCM16",
+  transportWifi: "Wi-Fi (UDP)",
+  transportUsb: "USB (TCP)",
+  storeBadge: "Store",
 
   connectionTitle: "Microfone ao Vivo",
   udpPortLabel: "Porta UDP",
@@ -468,6 +560,22 @@ const ptBR: Translation = {
   fwWaitingUac: "Aguardando UAC…",
   fwManualSummary: "Comando PowerShell manual (Admin)",
   fwUpdatedNotice: (p, d) => `Regras do Firewall do Windows atualizadas para UDP ${p} e ${d}.`,
+  fwSummaryByReason: (reason, netCat, p, d) => {
+    switch (reason) {
+      case "blocked_rule":
+        return `Uma regra explícita de bloqueio do Firewall do Windows está impedindo o micOwireless Desktop. Clique em 'Liberar no Firewall (Admin)' para substituí-la e abrir UDP ${p}/${d}.`;
+      case "firewall_disabled":
+        return `O Firewall do Windows está desativado no perfil ${netCat}. As portas UDP ${p}/${d} não estão bloqueadas pelo Firewall do Windows.`;
+      case "allowed_public":
+        return `Regra para UDP ${p}/${d} encontrada, mas o perfil de rede está como Público. Alterar o Wi-Fi para Privado nas Configurações do Windows melhora a descoberta na LAN.`;
+      case "allowed_private":
+        return `O Firewall do Windows permite tráfego de entrada do micOwireless em UDP ${p}/${d} (rede ${netCat}).`;
+      case "unsupported_os":
+        return "A inspeção automática de firewall é suportada apenas no Windows.";
+      default:
+        return `Nenhuma regra de permissão de entrada foi encontrada para UDP ${p}/${d} ou este executável. Se o celular não descobrir ou transmitir, clique em 'Liberar no Firewall (Admin)'.`;
+    }
+  },
 
   statusTitle: "Telemetria do Receptor",
   live: "Ao vivo",

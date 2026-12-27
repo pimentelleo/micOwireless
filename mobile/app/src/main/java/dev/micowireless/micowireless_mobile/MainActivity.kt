@@ -61,6 +61,9 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
     private lateinit var btnDiscover: MaterialButton
     private lateinit var btnScanQr: MaterialButton
     private lateinit var progressDiscover: ProgressBar
+    private lateinit var chipGroupTransport: ChipGroup
+    private lateinit var tvUsbModeHint: TextView
+    private lateinit var tilTargetIp: View
     private lateinit var etTargetIp: TextInputEditText
     private lateinit var etPort: TextInputEditText
     private lateinit var tvDiscoveredLabel: TextView
@@ -85,12 +88,18 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
     private lateinit var chipUptime: Chip
     private lateinit var chipEncryption: Chip
     private lateinit var chipActiveMic: Chip
+    private lateinit var chipActiveCodec: Chip
+    private lateinit var tvPausedCall: TextView
     private lateinit var tvStatusMessage: TextView
     private lateinit var tvDesktopUnreachable: TextView
     private lateinit var tvSessionId: TextView
     private lateinit var tvErrorMessage: TextView
     private lateinit var btnBatteryOptimization: MaterialButton
 
+    private lateinit var chipGroupCodec: ChipGroup
+    private lateinit var tvOpusBitrateLabel: View
+    private lateinit var chipGroupOpusBitrate: ChipGroup
+    private lateinit var tvOpusHint: View
     private lateinit var chipGroupDuration: ChipGroup
     private lateinit var chipGroupChannels: ChipGroup
     private lateinit var swAutoGain: MaterialSwitch
@@ -262,6 +271,9 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
         btnDiscover = findViewById(R.id.btnDiscover)
         btnScanQr = findViewById(R.id.btnScanQr)
         progressDiscover = findViewById(R.id.progressDiscover)
+        chipGroupTransport = findViewById(R.id.chipGroupTransport)
+        tvUsbModeHint = findViewById(R.id.tvUsbModeHint)
+        tilTargetIp = findViewById(R.id.tilTargetIp)
         etTargetIp = findViewById(R.id.etTargetIp)
         etPort = findViewById(R.id.etPort)
         tvDiscoveredLabel = findViewById(R.id.tvDiscoveredLabel)
@@ -286,12 +298,18 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
         chipUptime = findViewById(R.id.chipUptime)
         chipEncryption = findViewById(R.id.chipEncryption)
         chipActiveMic = findViewById(R.id.chipActiveMic)
+        chipActiveCodec = findViewById(R.id.chipActiveCodec)
+        tvPausedCall = findViewById(R.id.tvPausedCall)
         tvStatusMessage = findViewById(R.id.tvStatusMessage)
         tvDesktopUnreachable = findViewById(R.id.tvDesktopUnreachable)
         tvSessionId = findViewById(R.id.tvSessionId)
         tvErrorMessage = findViewById(R.id.tvErrorMessage)
         btnBatteryOptimization = findViewById(R.id.btnBatteryOptimization)
 
+        chipGroupCodec = findViewById(R.id.chipGroupCodec)
+        tvOpusBitrateLabel = findViewById(R.id.tvOpusBitrateLabel)
+        chipGroupOpusBitrate = findViewById(R.id.chipGroupOpusBitrate)
+        tvOpusHint = findViewById(R.id.tvOpusHint)
         chipGroupDuration = findViewById(R.id.chipGroupDuration)
         chipGroupChannels = findViewById(R.id.chipGroupChannels)
         swAutoGain = findViewById(R.id.swAutoGain)
@@ -332,6 +350,13 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
         }
         chipGroupTheme.check(themeChipId)
         syncLanguageChips()
+        chipGroupTransport.check(
+            if (prefs.transportMode == AppPrefs.TRANSPORT_USB) R.id.chipTransportUsb else R.id.chipTransportWifi,
+        )
+        chipGroupCodec.check(
+            if (prefs.codec == AppPrefs.CODEC_PCM16) R.id.chipCodecPcm16 else R.id.chipCodecOpus,
+        )
+        selectOpusBitrateChip(prefs.opusBitrateKbps)
         etTargetIp.setText(prefs.targetIp)
         etPort.setText(prefs.port.toString())
         swSecureMode.isChecked = prefs.secureMode
@@ -342,6 +367,8 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
         swEchoCancel.isChecked = prefs.echoCancel
         swNoiseSuppress.isChecked = prefs.noiseSuppress
         hydrating = false
+        updateTransportUi()
+        updateCodecUi()
         updateSecurityHint()
         updateTuningPreview()
     }
@@ -397,6 +424,22 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
         }
 
         btnDiscover.setOnClickListener { discoverDesktops() }
+        chipGroupTransport.setOnCheckedStateChangeListener { _, _ ->
+            if (hydrating) return@setOnCheckedStateChangeListener
+            prefs.transportMode = selectedTransportMode()
+            updateTransportUi()
+        }
+        chipGroupCodec.setOnCheckedStateChangeListener { _, _ ->
+            if (hydrating) return@setOnCheckedStateChangeListener
+            prefs.codec = selectedCodec()
+            updateCodecUi()
+            updateTuningPreview()
+        }
+        chipGroupOpusBitrate.setOnCheckedStateChangeListener { _, _ ->
+            if (hydrating) return@setOnCheckedStateChangeListener
+            prefs.opusBitrateKbps = selectedOpusBitrateKbps()
+            updateTuningPreview()
+        }
         btnScanQr.setOnClickListener {
             val options = ScanOptions().apply {
                 setDesiredBarcodeFormats(ScanOptions.QR_CODE)
@@ -498,14 +541,17 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
             echoCancel = swEchoCancel.isChecked,
             noiseSuppress = swNoiseSuppress.isChecked,
             inputDeviceId = prefs.inputDeviceId,
+            codec = selectedCodec(),
+            opusBitrateKbps = selectedOpusBitrateKbps(),
+            transportMode = selectedTransportMode(),
         )
     }
 
     private fun startStreaming() {
         val config = readConfigFromUi()
-        val validationError = config.validateError()
-        if (validationError != null) {
-            showError(validationError)
+        val errorCode = config.validateErrorCode()
+        if (errorCode != null) {
+            showError(localizedValidationError(errorCode))
             return
         }
 
@@ -519,6 +565,9 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
         prefs.autoGain = config.autoGain
         prefs.echoCancel = config.echoCancel
         prefs.noiseSuppress = config.noiseSuppress
+        prefs.codec = config.codec
+        prefs.opusBitrateKbps = config.opusBitrateKbps
+        prefs.transportMode = config.transportMode
 
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
             PackageManager.PERMISSION_GRANTED
@@ -684,12 +733,16 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
         }
 
         val editable = !streaming
-        btnDiscover.isEnabled = editable && !discovering
-        btnScanQr.isEnabled = editable && !discovering
+        val isUsb = selectedTransportMode() == AppPrefs.TRANSPORT_USB
+        btnDiscover.isEnabled = editable && !discovering && !isUsb
+        btnScanQr.isEnabled = editable && !discovering && !isUsb
+        setChipGroupEnabled(chipGroupTransport, editable)
+        setChipGroupEnabled(chipGroupCodec, editable)
+        setChipGroupEnabled(chipGroupOpusBitrate, editable)
         tilMicInput.isEnabled = editable
         dropdownMicInput.isEnabled = editable
         btnRefreshMics.isEnabled = editable
-        etTargetIp.isEnabled = editable
+        etTargetIp.isEnabled = editable && !isUsb
         etPort.isEnabled = editable
         swSecureMode.isEnabled = editable
         etPairCode.isEnabled = editable
@@ -735,8 +788,19 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
 
         tvDesktopUnreachable.visibility =
             if (streaming && !status.desktopReachable) View.VISIBLE else View.GONE
+        tvPausedCall.visibility =
+            if (streaming && status.pausedByCall) View.VISIBLE else View.GONE
 
         if (streaming) {
+            chipActiveCodec.visibility = View.VISIBLE
+            val codecText = getString(
+                if (status.activeCodec == AppPrefs.CODEC_OPUS) R.string.codec_opus else R.string.codec_pcm16,
+            )
+            val transportText = getString(
+                if (status.transportMode == AppPrefs.TRANSPORT_USB) R.string.transport_usb else R.string.transport_wifi,
+            )
+            chipActiveCodec.text = "$codecText • $transportText"
+
             btnToggleStream.text = getString(R.string.action_stop_streaming)
             btnToggleStream.setIconResource(android.R.drawable.ic_media_pause)
             btnToggleStream.backgroundTintList =
@@ -761,7 +825,7 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
                 if ((cfg?.channels ?: selectedChannels()) == 1) R.string.label_mono else R.string.label_stereo,
             )
             val ms = cfg?.packetDurationMs ?: selectedDurationMs()
-            val ip = cfg?.targetIp ?: etTargetIp.text?.toString().orEmpty()
+            val ip = cfg?.effectiveTargetIp ?: etTargetIp.text?.toString().orEmpty()
             val port = cfg?.port ?: prefs.port
             tvStatusMessage.text = if (muted) {
                 getString(R.string.status_streaming_muted_fmt, ip, port, ms, channelLabel)
@@ -799,6 +863,7 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
             }
             tvSessionId.visibility = View.GONE
             chipActiveMic.visibility = View.GONE
+            chipActiveCodec.visibility = View.GONE
             mainHandler.removeCallbacks(uptimeRunnable)
             chipUptime.text = getString(R.string.chip_uptime_fmt, 0L)
         }
@@ -844,6 +909,8 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
     private fun updateTuningPreview() {
         val ms = selectedDurationMs()
         val channels = selectedChannels()
+        val codec = selectedCodec()
+        val bitrate = selectedOpusBitrateKbps()
         val config = StreamForegroundService.StreamConfig(
             targetIp = "127.0.0.1",
             port = AppPrefs.DEFAULT_PORT,
@@ -854,16 +921,27 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
             autoGain = swAutoGain.isChecked,
             echoCancel = swEchoCancel.isChecked,
             noiseSuppress = swNoiseSuppress.isChecked,
+            codec = codec,
+            opusBitrateKbps = bitrate,
+            transportMode = selectedTransportMode(),
         )
         val channelLabel = getString(
             if (channels == 1) R.string.label_mono else R.string.label_stereo,
         )
-        chipStreamFormat.text = getString(R.string.chip_stream_format_fmt, ms, channelLabel)
+        val codecLabel = getString(
+            if (codec == AppPrefs.CODEC_OPUS) R.string.codec_opus else R.string.codec_pcm16,
+        )
+        chipStreamFormat.text = getString(R.string.chip_stream_format_fmt, ms, "$channelLabel • $codecLabel")
         chipPacketsPerSec.text = getString(R.string.chip_packets_per_sec_fmt, config.packetsPerSecond)
         chipBitrate.text = getString(R.string.chip_bitrate_fmt, config.estimatedBitrateKbps)
-        chipPayloadSize.text = getString(R.string.chip_payload_size_fmt, config.packetBytes)
+        chipPayloadSize.text = getString(
+            R.string.chip_payload_size_fmt,
+            if (codec == AppPrefs.CODEC_OPUS) config.estimatedUdpBytes else config.packetBytes,
+        )
 
-        if (config.estimatedUdpBytes > StreamForegroundService.StreamConfig.MTU_SAFE_BYTES) {
+        if (config.transportMode == AppPrefs.TRANSPORT_WIFI &&
+            config.estimatedUdpBytes > StreamForegroundService.StreamConfig.MTU_SAFE_BYTES
+        ) {
             tvMtuWarning.visibility = View.VISIBLE
             tvMtuWarning.text = getString(R.string.mtu_warning_fmt, config.estimatedUdpBytes)
         } else {
@@ -874,8 +952,60 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
             R.string.protocol_summary_fmt,
             DesktopDiscovery.PROTOCOL_NAME,
             StreamForegroundService.StreamConfig.SAMPLE_RATE,
-            channelLabel,
+            "$channelLabel • $codecLabel",
         )
+    }
+
+    private fun updateTransportUi() {
+        val isUsb = selectedTransportMode() == AppPrefs.TRANSPORT_USB
+        tvUsbModeHint.visibility = if (isUsb) View.VISIBLE else View.GONE
+        tilTargetIp.visibility = if (isUsb) View.GONE else View.VISIBLE
+        btnDiscover.visibility = if (isUsb) View.GONE else View.VISIBLE
+        btnScanQr.visibility = if (isUsb) View.GONE else View.VISIBLE
+        if (isUsb) {
+            tvDiscoveredLabel.visibility = View.GONE
+            chipGroupDesktops.removeAllViews()
+        }
+    }
+
+    private fun updateCodecUi() {
+        val isOpus = selectedCodec() == AppPrefs.CODEC_OPUS
+        val vis = if (isOpus) View.VISIBLE else View.GONE
+        tvOpusBitrateLabel.visibility = vis
+        chipGroupOpusBitrate.visibility = vis
+        tvOpusHint.visibility = vis
+    }
+
+    private fun localizedValidationError(code: String): String = when (code) {
+        StreamForegroundService.StreamConfig.ERR_IP -> getString(R.string.err_val_ip)
+        StreamForegroundService.StreamConfig.ERR_PORT -> getString(R.string.err_val_port)
+        StreamForegroundService.StreamConfig.ERR_PAIR_CODE -> getString(R.string.err_val_pair_code)
+        StreamForegroundService.StreamConfig.ERR_DURATION -> getString(R.string.err_val_duration)
+        StreamForegroundService.StreamConfig.ERR_CHANNELS -> getString(R.string.err_val_channels)
+        else -> getString(R.string.err_invalid_config)
+    }
+
+    private fun selectedTransportMode(): String =
+        if (chipGroupTransport.checkedChipId == R.id.chipTransportUsb) AppPrefs.TRANSPORT_USB else AppPrefs.TRANSPORT_WIFI
+
+    private fun selectedCodec(): String =
+        if (chipGroupCodec.checkedChipId == R.id.chipCodecPcm16) AppPrefs.CODEC_PCM16 else AppPrefs.CODEC_OPUS
+
+    private fun selectedOpusBitrateKbps(): Int = when (chipGroupOpusBitrate.checkedChipId) {
+        R.id.chipBr32 -> 32
+        R.id.chipBr96 -> 96
+        R.id.chipBr128 -> 128
+        else -> 64
+    }
+
+    private fun selectOpusBitrateChip(kbps: Int) {
+        val id = when (kbps) {
+            32 -> R.id.chipBr32
+            96 -> R.id.chipBr96
+            128 -> R.id.chipBr128
+            else -> R.id.chipBr64
+        }
+        chipGroupOpusBitrate.check(id)
     }
 
     private fun refreshBatteryOptimizationButton() {

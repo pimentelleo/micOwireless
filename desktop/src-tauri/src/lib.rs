@@ -3,12 +3,15 @@ use chacha20poly1305::aead::{Aead, OsRng};
 use chacha20poly1305::{ChaCha20Poly1305, KeyInit, Nonce};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, StreamConfig};
+use rusty_opus::OpusDecoder;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::net::{IpAddr, UdpSocket};
+use std::io::{Read, Write};
+use std::net::{IpAddr, TcpListener, TcpStream, UdpSocket};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -26,8 +29,13 @@ const DEFAULT_MAX_BUFFER_MS: u32 = 300;
 const DEFAULT_GAIN_PERCENT: u32 = 100;
 const MAX_GAIN_PERCENT: u32 = 200;
 const DEFAULT_PORT: u16 = 49_000;
+#[cfg(all(target_os = "windows", not(feature = "ms-store")))]
 const VBCABLE_FALLBACK_URL: &str =
     "https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack46.zip";
+#[cfg(all(target_os = "windows", not(feature = "ms-store")))]
+const PLATFORM_TOOLS_URL: &str =
+    "https://dl.google.com/android/repository/platform-tools-latest-windows.zip";
+const SINGLE_INSTANCE_ADDR: &str = "127.0.0.1:49199";
 const AUTOSTART_REG_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 const AUTOSTART_VALUE_NAME: &str = "micOwireless Desktop";
 
@@ -37,6 +45,11 @@ const PROTOCOL_VERSION: u8 = 2;
 const PROTOCOL_HEADER_LEN: usize = 28;
 const PROTOCOL_FLAG_ENCRYPTED: u8 = 0x01;
 const PROTOCOL_PAYLOAD_PCM16: u16 = 1;
+const PROTOCOL_PAYLOAD_OPUS: u16 = 2;
+const TCP_FRAME_AUDIO: u8 = 0x01;
+const TCP_FRAME_CONTROL: u8 = 0x02;
+const OPUS_MAX_FRAME_SIZE: usize = 5760;
+const DEFAULT_OPUS_FRAME_SAMPLES: usize = 960;
 
 const DEFAULT_JITTER_STARTUP_PACKETS: usize = 4;
 const DEFAULT_JITTER_MAX_PENDING: usize = 32;
@@ -57,6 +70,8 @@ struct ConnectedClientState {
     sample_rate: u32,
     channels: u16,
     encrypted: bool,
+    codec: &'static str,
+    transport: &'static str,
     last_packet_at: Instant,
 }
 
@@ -81,6 +96,8 @@ struct RuntimeMetrics {
 struct AudioRuntime {
     stop: Arc<AtomicBool>,
     worker: JoinHandle<()>,
+    udp_worker: JoinHandle<()>,
+    tcp_worker: JoinHandle<()>,
     discovery_worker: JoinHandle<()>,
     metrics: Arc<RuntimeMetrics>,
 }
@@ -286,6 +303,8 @@ struct ConnectedPhone {
     sample_rate: u32,
     channels: u16,
     encrypted: bool,
+    codec: String,
+    transport: String,
     last_seen_ms: u64,
 }
 
@@ -333,6 +352,7 @@ struct VbCableInstallResult {
 #[serde(rename_all = "camelCase")]
 struct FirewallStatus {
     status: String,
+    reason_code: String,
     network_category: String,
     firewall_enabled: bool,
     has_allow_rule: bool,
@@ -341,6 +361,17 @@ struct FirewallStatus {
     discovery_port: u16,
     summary: String,
     fix_command: String,
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+struct UsbStatus {
+    adb_available: bool,
+    adb_path: Option<String>,
+    devices: Vec<String>,
+    tunnel_active: bool,
+    port: u16,
+    usb_tethering_ips: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -360,28 +391,41 @@ enum PacketError {
     Decrypt(String),
 }
 
+enum AudioFrame {
+    Pcm16(Vec<f32>),
+    Opus(Vec<u8>),
+}
+
 struct StreamPacket {
     sequence: u32,
     session_id: u64,
     sample_rate: u32,
     channels: u16,
     encrypted: bool,
-    samples: Vec<f32>,
+    payload_format: u16,
+    frame: AudioFrame,
+}
+
+struct IncomingPacket {
+    raw: Vec<u8>,
+    source_ip: String,
+    source_port: u16,
+    transport: &'static str,
 }
 
 struct JitterBuffer {
-    pending: BTreeMap<u32, Vec<f32>>,
+    pending: BTreeMap<u32, AudioFrame>,
     expected_sequence: Option<u32>,
     startup_packets: usize,
     max_pending: usize,
-    last_packet_samples: usize,
+    last_packet_frames: usize,
 }
 
 fn is_sequence_older(seq: u32, expected: u32) -> bool {
     (seq.wrapping_sub(expected) as i32) < 0
 }
 
-fn earliest_sequence(pending: &BTreeMap<u32, Vec<f32>>) -> Option<u32> {
+fn earliest_sequence<T>(pending: &BTreeMap<u32, T>) -> Option<u32> {
     let mut iter = pending.keys().copied();
     let mut best = iter.next()?;
     for seq in iter {
@@ -399,23 +443,27 @@ impl JitterBuffer {
             expected_sequence: None,
             startup_packets,
             max_pending,
-            last_packet_samples: DEFAULT_PACKET_SAMPLES,
+            last_packet_frames: DEFAULT_OPUS_FRAME_SAMPLES,
         }
     }
 
     fn reset(&mut self) {
         self.pending.clear();
         self.expected_sequence = None;
-        self.last_packet_samples = DEFAULT_PACKET_SAMPLES;
+        self.last_packet_frames = DEFAULT_OPUS_FRAME_SAMPLES;
     }
 
-    fn push_packet(
+    fn push_frame<F>(
         &mut self,
         sequence: u32,
-        samples: Vec<f32>,
+        frame: AudioFrame,
+        channels: usize,
         output: &mut VecDeque<f32>,
         metrics: &RuntimeMetrics,
-    ) {
+        mut process_fn: F,
+    ) where
+        F: FnMut(Option<AudioFrame>, usize) -> Vec<f32>,
+    {
         if let Some(expected) = self.expected_sequence {
             if is_sequence_older(sequence, expected) {
                 metrics.packets_dropped.fetch_add(1, Ordering::Relaxed);
@@ -427,16 +475,24 @@ impl JitterBuffer {
             return;
         }
 
-        self.last_packet_samples = samples.len().max(1);
-        self.pending.insert(sequence, samples);
+        if let AudioFrame::Pcm16(ref samples) = frame {
+            let frames = (samples.len() / channels.max(1)).max(1);
+            self.last_packet_frames = frames;
+        }
+        self.pending.insert(sequence, frame);
 
         if self.expected_sequence.is_none() && self.pending.len() >= self.startup_packets {
             self.expected_sequence = earliest_sequence(&self.pending);
         }
 
         while let Some(expected) = self.expected_sequence {
-            if let Some(frame) = self.pending.remove(&expected) {
-                output.extend(frame);
+            if let Some(queued_frame) = self.pending.remove(&expected) {
+                let decoded = process_fn(Some(queued_frame), self.last_packet_frames);
+                let frame_count = decoded.len() / channels.max(1);
+                if frame_count > 0 {
+                    self.last_packet_frames = frame_count;
+                }
+                output.extend(decoded);
                 self.expected_sequence = Some(expected.wrapping_add(1));
                 continue;
             }
@@ -459,20 +515,18 @@ impl JitterBuffer {
             if self.pending.len() > self.max_pending || max_ahead > self.max_pending {
                 if let Some((gap, target_seq)) = earliest_forward {
                     if gap > self.max_pending * 2 {
-                        let silence_samples = self.last_packet_samples.max(DEFAULT_PACKET_SAMPLES);
-                        for _ in 0..silence_samples {
-                            output.push_back(0.0);
-                        }
+                        let concealed =
+                            process_fn(None, self.last_packet_frames.max(DEFAULT_PACKET_SAMPLES));
+                        output.extend(concealed);
                         metrics.packets_dropped.fetch_add(gap, Ordering::Relaxed);
                         self.expected_sequence = Some(target_seq);
                         continue;
                     }
                 }
 
-                let silence_samples = self.last_packet_samples.max(DEFAULT_PACKET_SAMPLES);
-                for _ in 0..silence_samples {
-                    output.push_back(0.0);
-                }
+                let concealed =
+                    process_fn(None, self.last_packet_frames.max(DEFAULT_PACKET_SAMPLES));
+                output.extend(concealed);
                 metrics.packets_dropped.fetch_add(1, Ordering::Relaxed);
                 self.expected_sequence = Some(expected.wrapping_add(1));
                 continue;
@@ -498,6 +552,28 @@ impl JitterBuffer {
                 }
             }
         }
+    }
+
+    #[cfg(test)]
+    fn push_packet(
+        &mut self,
+        sequence: u32,
+        samples: Vec<f32>,
+        output: &mut VecDeque<f32>,
+        metrics: &RuntimeMetrics,
+    ) {
+        self.push_frame(
+            sequence,
+            AudioFrame::Pcm16(samples),
+            1,
+            output,
+            metrics,
+            |maybe_frame, missing_frames| match maybe_frame {
+                Some(AudioFrame::Pcm16(s)) => s,
+                Some(AudioFrame::Opus(_)) => Vec::new(),
+                None => vec![0.0; missing_frames],
+            },
+        );
     }
 }
 
@@ -889,7 +965,7 @@ async fn install_vb_cable() -> Result<VbCableInstallResult, String> {
         .map_err(|error| format!("VB-CABLE install task failed: {error}"))?
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(all(target_os = "windows", not(feature = "ms-store")))]
 fn install_vb_cable_sync() -> Result<VbCableInstallResult, String> {
     use std::os::windows::process::CommandExt;
     use std::process::Command;
@@ -973,9 +1049,332 @@ Write-Output $downloadUrl
     })
 }
 
+#[cfg(all(target_os = "windows", feature = "ms-store"))]
+fn install_vb_cable_sync() -> Result<VbCableInstallResult, String> {
+    Err(String::from(
+        "External installer downloads are disabled in the Microsoft Store build. Open vb-audio.com/Cable to install VB-CABLE.",
+    ))
+}
+
 #[cfg(not(target_os = "windows"))]
 fn install_vb_cable_sync() -> Result<VbCableInstallResult, String> {
     Err(String::from("Automated VB-CABLE setup is only supported on Windows."))
+}
+
+#[tauri::command]
+fn is_store_build() -> bool {
+    cfg!(feature = "ms-store")
+}
+
+fn is_usb_tethering_ip(ip: &str) -> bool {
+    ip.starts_with("192.168.42.")
+}
+
+fn detect_usb_tethering_ips(all_ips: &[String]) -> Vec<String> {
+    let mut found: Vec<String> = all_ips
+        .iter()
+        .filter(|ip| is_usb_tethering_ip(ip))
+        .cloned()
+        .collect();
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        use std::process::Command;
+
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let script = r#"
+$ErrorActionPreference = 'SilentlyContinue'
+$adapters = Get-NetAdapter | Where-Object { $_.Status -eq 'Up' -and ($_.InterfaceDescription -match 'NDIS|USB|Android|Tethering') }
+foreach ($a in $adapters) {
+  Get-NetIPAddress -InterfaceIndex $a.ifIndex -AddressFamily IPv4 | ForEach-Object { $_.IPAddress }
+}
+"#;
+        if let Ok(output) = Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        {
+            if output.status.success() {
+                for line in String::from_utf8_lossy(&output.stdout).lines() {
+                    let ip = line.trim();
+                    if !ip.is_empty() && !found.iter().any(|existing| existing == ip) {
+                        found.push(ip.to_string());
+                    }
+                }
+            }
+        }
+    }
+    found.sort();
+    found.dedup();
+    found
+}
+
+fn find_adb_executable(settings_dir: Option<&PathBuf>) -> Option<PathBuf> {
+    if let Some(dir) = settings_dir {
+        let local_adb = dir.join("platform-tools").join("adb.exe");
+        if local_adb.is_file() {
+            return Some(local_adb);
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            let bundled = parent.join("platform-tools").join("adb.exe");
+            if bundled.is_file() {
+                return Some(bundled);
+            }
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        use std::process::Command;
+
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        if let Ok(output) = Command::new("where")
+            .arg("adb.exe")
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        {
+            if output.status.success() {
+                if let Some(line) = String::from_utf8_lossy(&output.stdout).lines().next() {
+                    let candidate = PathBuf::from(line.trim());
+                    if candidate.is_file() {
+                        return Some(candidate);
+                    }
+                }
+            }
+        }
+        if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+            let sdk_adb = PathBuf::from(local_app_data)
+                .join("Android")
+                .join("Sdk")
+                .join("platform-tools")
+                .join("adb.exe");
+            if sdk_adb.is_file() {
+                return Some(sdk_adb);
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        if let Ok(output) = std::process::Command::new("which").arg("adb").output() {
+            if output.status.success() {
+                if let Some(line) = String::from_utf8_lossy(&output.stdout).lines().next() {
+                    let candidate = PathBuf::from(line.trim());
+                    if candidate.is_file() {
+                        return Some(candidate);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn parse_adb_devices(output: &str) -> Vec<String> {
+    let mut devices = Vec::new();
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with("List of devices") || trimmed.starts_with('*')
+        {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        if let (Some(serial), Some(status)) = (parts.next(), parts.next()) {
+            if status == "device" {
+                devices.push(serial.to_string());
+            }
+        }
+    }
+    devices
+}
+
+fn check_usb_status_sync(port: u16, settings_dir: Option<&PathBuf>) -> UsbStatus {
+    let usb_tethering_ips = detect_usb_tethering_ips(&list_local_ipv4_internal());
+    let Some(adb_path) = find_adb_executable(settings_dir) else {
+        return UsbStatus {
+            adb_available: false,
+            adb_path: None,
+            devices: Vec::new(),
+            tunnel_active: false,
+            port,
+            usb_tethering_ips,
+        };
+    };
+
+    let mut cmd_devices = std::process::Command::new(&adb_path);
+    cmd_devices.arg("devices");
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd_devices.creation_flags(0x0800_0000);
+    }
+    let devices = cmd_devices
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| parse_adb_devices(&String::from_utf8_lossy(&o.stdout)))
+        .unwrap_or_default();
+
+    let needle = format!("tcp:{port} tcp:{port}");
+    let mut tunnel_active = false;
+    if let Some(serial) = devices.first() {
+        let mut cmd_rev = std::process::Command::new(&adb_path);
+        cmd_rev.args(["-s", serial, "reverse", "--list"]);
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd_rev.creation_flags(0x0800_0000);
+        }
+        if let Ok(output) = cmd_rev.output() {
+            if output.status.success() {
+                let text = String::from_utf8_lossy(&output.stdout);
+                tunnel_active = text.lines().any(|line| line.contains(&needle));
+            }
+        }
+    }
+
+    UsbStatus {
+        adb_available: true,
+        adb_path: Some(adb_path.to_string_lossy().into_owned()),
+        devices,
+        tunnel_active,
+        port,
+        usb_tethering_ips,
+    }
+}
+
+#[tauri::command]
+async fn check_usb_status(port: u16, state: tauri::State<'_, AppState>) -> Result<UsbStatus, String> {
+    let settings_dir = state
+        .settings_path
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().and_then(|p| p.parent().map(PathBuf::from)));
+    tauri::async_runtime::spawn_blocking(move || check_usb_status_sync(port, settings_dir.as_ref()))
+        .await
+        .map_err(|error| format!("USB status check failed: {error}"))
+}
+
+#[tauri::command]
+async fn setup_usb_tunnel(port: u16, state: tauri::State<'_, AppState>) -> Result<UsbStatus, String> {
+    if port == 0 || port == u16::MAX {
+        return Err(String::from("Port must be between 1 and 65534."));
+    }
+    let settings_dir = state
+        .settings_path
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().and_then(|p| p.parent().map(PathBuf::from)));
+    tauri::async_runtime::spawn_blocking(move || -> Result<UsbStatus, String> {
+        let Some(adb_path) = find_adb_executable(settings_dir.as_ref()) else {
+            return Err(String::from("Android Platform-Tools (adb) not found."));
+        };
+        let status = check_usb_status_sync(port, settings_dir.as_ref());
+        let Some(serial) = status.devices.first() else {
+            return Err(String::from(
+                "No authorized Android device detected via USB. Enable USB Debugging and authorize this PC.",
+            ));
+        };
+        let spec = format!("tcp:{port}");
+        let mut cmd = std::process::Command::new(&adb_path);
+        cmd.args(["-s", serial, "reverse", &spec, &spec]);
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        let output = cmd
+            .output()
+            .map_err(|error| format!("Failed to run adb reverse: {error}"))?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(format!("adb reverse failed: {stderr}"));
+        }
+        Ok(check_usb_status_sync(port, settings_dir.as_ref()))
+    })
+    .await
+    .map_err(|error| format!("USB tunnel task failed: {error}"))?
+}
+
+#[tauri::command]
+async fn install_platform_tools(
+    port: u16,
+    state: tauri::State<'_, AppState>,
+) -> Result<UsbStatus, String> {
+    let settings_dir = state
+        .settings_path
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().and_then(|p| p.parent().map(PathBuf::from)));
+    tauri::async_runtime::spawn_blocking(move || -> Result<UsbStatus, String> {
+        install_platform_tools_sync(settings_dir.as_ref())?;
+        Ok(check_usb_status_sync(port, settings_dir.as_ref()))
+    })
+    .await
+    .map_err(|error| format!("Platform-Tools install task failed: {error}"))?
+}
+
+#[cfg(all(target_os = "windows", not(feature = "ms-store")))]
+fn install_platform_tools_sync(settings_dir: Option<&PathBuf>) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let base_dir = settings_dir
+        .cloned()
+        .or_else(|| std::env::current_exe().ok().and_then(|p| p.parent().map(PathBuf::from)))
+        .ok_or_else(|| String::from("Could not determine install directory for Platform-Tools."))?;
+    std::fs::create_dir_all(&base_dir)
+        .map_err(|error| format!("Could not create directory: {error}"))?;
+
+    let temp_zip = std::env::temp_dir().join(format!("micowireless-pt-{}.zip", std::process::id()));
+    let escaped_zip = temp_zip.to_string_lossy().replace('\'', "''");
+    let escaped_dest = base_dir.to_string_lossy().replace('\'', "''");
+    let script = format!(
+        r#"
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$zipPath = '{escaped_zip}'
+$dest = '{escaped_dest}'
+try {{
+  Invoke-WebRequest -Uri '{PLATFORM_TOOLS_URL}' -OutFile $zipPath -UseBasicParsing -TimeoutSec 120
+  $ptDir = Join-Path $dest 'platform-tools'
+  if (Test-Path $ptDir) {{ Remove-Item -Recurse -Force $ptDir }}
+  Expand-Archive -Path $zipPath -DestinationPath $dest -Force
+  if (-not (Test-Path (Join-Path $ptDir 'adb.exe'))) {{
+    throw 'adb.exe was not found in the downloaded archive.'
+  }}
+}} finally {{
+  if (Test-Path $zipPath) {{ Remove-Item -Force $zipPath -ErrorAction SilentlyContinue }}
+}}
+"#
+    );
+
+    let output = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|error| format!("Failed to download Platform-Tools: {error}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("Platform-Tools installation failed: {stderr}"));
+    }
+    Ok(())
+}
+
+#[cfg(all(target_os = "windows", feature = "ms-store"))]
+fn install_platform_tools_sync(_settings_dir: Option<&PathBuf>) -> Result<(), String> {
+    Err(String::from(
+        "External downloads are disabled in the Microsoft Store build. Download Platform-Tools from developer.android.com.",
+    ))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn install_platform_tools_sync(_settings_dir: Option<&PathBuf>) -> Result<(), String> {
+    Err(String::from(
+        "Automated Platform-Tools download is only supported on Windows.",
+    ))
 }
 
 #[tauri::command]
@@ -1186,6 +1585,8 @@ fn cleanup_runtime(runtime: AudioRuntime, state: &AppState) {
         }
     }
     let _ = runtime.worker.join();
+    let _ = runtime.udp_worker.join();
+    let _ = runtime.tcp_worker.join();
     let _ = runtime.discovery_worker.join();
 }
 
@@ -1237,25 +1638,53 @@ fn start_receiver_internal(state: &AppState, config: ReceiverConfig) -> Result<(
         .map_err(|error| format!("Cannot listen on UDP {}: {error}", config.port))?;
     let discovery_probe = UdpSocket::bind(("0.0.0.0", discovery_port))
         .map_err(|error| format!("Cannot open discovery UDP {discovery_port}: {error}"))?;
+    let tcp_probe = TcpListener::bind(("0.0.0.0", config.port))
+        .map_err(|error| format!("Cannot listen on TCP {}: {error}", config.port))?;
     drop(receiver_probe);
     drop(discovery_probe);
+    drop(tcp_probe);
 
     let stop = Arc::new(AtomicBool::new(false));
     let metrics = Arc::new(RuntimeMetrics::default());
+    let (packet_tx, packet_rx) = mpsc::sync_channel::<IncomingPacket>(128);
+
     let worker_stop = Arc::clone(&stop);
     let worker_metrics = Arc::clone(&metrics);
     let worker_config = config.clone();
     let worker_muted = Arc::clone(&state.muted);
     let worker_gain = Arc::clone(&state.gain_percent);
     let worker = thread::spawn(move || {
-        if let Err(error) = run_receiver(
+        if let Err(error) = run_audio_consumer(
             worker_stop,
             worker_metrics.clone(),
             worker_config,
+            packet_rx,
             worker_muted,
             worker_gain,
         ) {
             set_last_error(&worker_metrics, error);
+        }
+    });
+
+    let udp_stop = Arc::clone(&stop);
+    let udp_metrics = Arc::clone(&metrics);
+    let udp_port = config.port;
+    let udp_tx = packet_tx.clone();
+    let udp_worker = thread::spawn(move || {
+        if let Err(error) = run_udp_receiver(udp_stop, udp_port, udp_tx) {
+            set_last_error(&udp_metrics, error);
+        }
+    });
+
+    let tcp_stop = Arc::clone(&stop);
+    let tcp_metrics = Arc::clone(&metrics);
+    let tcp_port = config.port;
+    let tcp_muted = Arc::clone(&state.muted);
+    let tcp_tx = packet_tx;
+    let tcp_worker = thread::spawn(move || {
+        if let Err(error) = run_tcp_receiver(tcp_stop, tcp_port, tcp_tx, tcp_muted, tcp_metrics.clone())
+        {
+            set_last_error(&tcp_metrics, error);
         }
     });
 
@@ -1284,6 +1713,8 @@ fn start_receiver_internal(state: &AppState, config: ReceiverConfig) -> Result<(
         *guard = Some(AudioRuntime {
             stop,
             worker,
+            udp_worker,
+            tcp_worker,
             discovery_worker,
             metrics,
         });
@@ -1308,14 +1739,10 @@ fn stop_receiver_internal(state: &AppState) -> Result<(), String> {
 
     if let Some(runtime) = runtime {
         runtime.stop.store(true, Ordering::Relaxed);
-        runtime
-            .worker
-            .join()
-            .map_err(|_| String::from("Receiver worker thread panicked."))?;
-        runtime
-            .discovery_worker
-            .join()
-            .map_err(|_| String::from("Discovery worker thread panicked."))?;
+        let _ = runtime.worker.join();
+        let _ = runtime.udp_worker.join();
+        let _ = runtime.tcp_worker.join();
+        let _ = runtime.discovery_worker.join();
     }
 
     refresh_tray_menu(state);
@@ -1386,6 +1813,8 @@ fn receiver_status(state: tauri::State<AppState>) -> Result<ReceiverStatus, Stri
                     sample_rate: client.sample_rate,
                     channels: client.channels,
                     encrypted: client.encrypted,
+                    codec: String::from(client.codec),
+                    transport: String::from(client.transport),
                     last_seen_ms: elapsed.as_millis() as u64,
                 }
             });
@@ -1482,9 +1911,10 @@ fn classify_firewall_status(
     let fix_command = build_firewall_fix_command(audio_port, discovery_port);
     let is_public = network_category.eq_ignore_ascii_case("Public");
 
-    let (status, summary) = if has_block_rule {
+    let (status, reason_code, summary) = if has_block_rule {
         (
             "blocked",
+            "blocked_rule",
             format!(
                 "An explicit Windows Firewall Block rule is blocking micOwireless Desktop. Click 'Allow in Firewall (Admin)' to replace it and open UDP {audio_port}/{discovery_port}."
             ),
@@ -1492,6 +1922,7 @@ fn classify_firewall_status(
     } else if !firewall_enabled {
         (
             "ok",
+            "firewall_disabled",
             format!(
                 "Windows Firewall is disabled on the {network_category} profile. UDP {audio_port}/{discovery_port} are not blocked by Windows Firewall."
             ),
@@ -1499,6 +1930,7 @@ fn classify_firewall_status(
     } else if has_allow_rule && is_public {
         (
             "warning",
+            "allowed_public",
             format!(
                 "Inbound UDP {audio_port}/{discovery_port} rule found, but your network profile is Public. Switching Wi-Fi to Private in Windows Settings improves LAN discovery reliability."
             ),
@@ -1506,6 +1938,7 @@ fn classify_firewall_status(
     } else if has_allow_rule {
         (
             "ok",
+            "allowed_private",
             format!(
                 "Windows Firewall allows inbound traffic for micOwireless on UDP {audio_port}/{discovery_port} ({network_category} network)."
             ),
@@ -1513,6 +1946,7 @@ fn classify_firewall_status(
     } else {
         (
             "warning",
+            "missing_rule",
             format!(
                 "No inbound allow rule was found for UDP {audio_port}/{discovery_port} or this executable. If your phone cannot discover or stream, click 'Allow in Firewall (Admin)'."
             ),
@@ -1521,6 +1955,7 @@ fn classify_firewall_status(
 
     FirewallStatus {
         status: String::from(status),
+        reason_code: String::from(reason_code),
         network_category: String::from(network_category),
         firewall_enabled,
         has_allow_rule,
@@ -1638,6 +2073,7 @@ fn check_firewall_status_sync(port: u16) -> Result<FirewallStatus, String> {
         .ok_or_else(|| String::from("Port cannot reserve discovery channel."))?;
     Ok(FirewallStatus {
         status: String::from("unknown"),
+        reason_code: String::from("unsupported_os"),
         network_category: String::from("Unknown"),
         firewall_enabled: false,
         has_allow_rule: false,
@@ -1717,10 +2153,167 @@ fn configure_windows_firewall_sync(_port: u16) -> Result<FirewallStatus, String>
     Err(String::from("Automatic firewall configuration is only supported on Windows."))
 }
 
-fn run_receiver(
+fn wrap_tcp_frame(frame_type: u8, payload: &[u8]) -> Result<Vec<u8>, String> {
+    let len = u16::try_from(payload.len())
+        .map_err(|_| String::from("TCP frame payload exceeds u16 maximum."))?;
+    let mut out = Vec::with_capacity(3 + payload.len());
+    out.push(frame_type);
+    out.extend_from_slice(&len.to_le_bytes());
+    out.extend_from_slice(payload);
+    Ok(out)
+}
+
+fn read_tcp_frame<R: Read>(reader: &mut R) -> std::io::Result<(u8, Vec<u8>)> {
+    let mut header = [0_u8; 3];
+    reader.read_exact(&mut header)?;
+    let frame_type = header[0];
+    let len = u16::from_le_bytes([header[1], header[2]]) as usize;
+    let mut payload = vec![0_u8; len];
+    if len > 0 {
+        reader.read_exact(&mut payload)?;
+    }
+    Ok((frame_type, payload))
+}
+
+fn run_udp_receiver(
+    stop: Arc<AtomicBool>,
+    port: u16,
+    tx: SyncSender<IncomingPacket>,
+) -> Result<(), String> {
+    let socket = UdpSocket::bind(("0.0.0.0", port))
+        .map_err(|error| format!("Cannot listen on UDP {port}: {error}"))?;
+    socket
+        .set_read_timeout(Some(Duration::from_millis(120)))
+        .map_err(|error| format!("Failed to set socket timeout: {error}"))?;
+
+    let mut packet_buffer = vec![0_u8; UDP_PACKET_SIZE];
+    while !stop.load(Ordering::Relaxed) {
+        match socket.recv_from(&mut packet_buffer) {
+            Ok((size, source)) => {
+                let _ = tx.try_send(IncomingPacket {
+                    raw: packet_buffer[..size].to_vec(),
+                    source_ip: source.ip().to_string(),
+                    source_port: source.port(),
+                    transport: "udp",
+                });
+            }
+            Err(error)
+                if error.kind() == std::io::ErrorKind::WouldBlock
+                    || error.kind() == std::io::ErrorKind::TimedOut => {}
+            Err(error) => {
+                return Err(format!("UDP receive error: {error}"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn handle_control_ping(
+    text: &str,
+    source_ip: &str,
+    muted: &AtomicBool,
+    metrics: &RuntimeMetrics,
+) -> Option<Vec<u8>> {
+    let request = serde_json::from_str::<serde_json::Value>(text).ok()?;
+    let protocol = request["protocol"].as_str().unwrap_or("");
+    let kind = request["kind"].as_str().unwrap_or("");
+    if protocol != PROTOCOL_NAME || kind != "ping" {
+        return None;
+    }
+    let sent_at_ms = request["sentAtMs"].as_u64().unwrap_or(0);
+    if let Some(rtt) = request["lastRttMs"].as_u64() {
+        metrics
+            .last_rtt_ms
+            .store(rtt.min(9999) as u32, Ordering::Relaxed);
+        metrics.has_rtt.store(true, Ordering::Relaxed);
+    }
+    record_device_name(
+        metrics,
+        source_ip.to_string(),
+        request["deviceName"].as_str(),
+    );
+    let pong = serde_json::json!({
+        "kind": "pong",
+        "protocol": PROTOCOL_NAME,
+        "sentAtMs": sent_at_ms,
+        "running": true,
+        "muted": muted.load(Ordering::Relaxed),
+    });
+    serde_json::to_vec(&pong).ok()
+}
+
+fn run_tcp_receiver(
+    stop: Arc<AtomicBool>,
+    port: u16,
+    tx: SyncSender<IncomingPacket>,
+    muted: Arc<AtomicBool>,
+    metrics: Arc<RuntimeMetrics>,
+) -> Result<(), String> {
+    let listener = TcpListener::bind(("0.0.0.0", port))
+        .map_err(|error| format!("Cannot listen on TCP {port}: {error}"))?;
+    listener
+        .set_nonblocking(true)
+        .map_err(|error| format!("Cannot set TCP listener nonblocking: {error}"))?;
+
+    while !stop.load(Ordering::Relaxed) {
+        match listener.accept() {
+            Ok((mut stream, addr)) => {
+                let _ = stream.set_nodelay(true);
+                let _ = stream.set_read_timeout(Some(Duration::from_millis(150)));
+                let source_ip = addr.ip().to_string();
+                let source_port = addr.port();
+                while !stop.load(Ordering::Relaxed) {
+                    match read_tcp_frame(&mut stream) {
+                        Ok((TCP_FRAME_AUDIO, payload)) => {
+                            let _ = tx.try_send(IncomingPacket {
+                                raw: payload,
+                                source_ip: source_ip.clone(),
+                                source_port,
+                                transport: "tcp",
+                            });
+                        }
+                        Ok((TCP_FRAME_CONTROL, payload)) => {
+                            if let Ok(text) = std::str::from_utf8(&payload) {
+                                if let Some(pong_bytes) =
+                                    handle_control_ping(text, &source_ip, &muted, &metrics)
+                                {
+                                    if let Ok(frame) =
+                                        wrap_tcp_frame(TCP_FRAME_CONTROL, &pong_bytes)
+                                    {
+                                        if stream.write_all(&frame).is_err() {
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Ok(_) => continue,
+                        Err(error)
+                            if error.kind() == std::io::ErrorKind::WouldBlock
+                                || error.kind() == std::io::ErrorKind::TimedOut =>
+                        {
+                            continue;
+                        }
+                        Err(_) => break,
+                    }
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(50));
+            }
+            Err(error) => {
+                return Err(format!("TCP accept error: {error}"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn run_audio_consumer(
     stop: Arc<AtomicBool>,
     metrics: Arc<RuntimeMetrics>,
     config: ReceiverConfig,
+    packet_rx: Receiver<IncomingPacket>,
     muted: Arc<AtomicBool>,
     gain_percent: Arc<AtomicU32>,
 ) -> Result<(), String> {
@@ -1765,27 +2358,22 @@ fn run_receiver(
         None
     };
 
-    let socket = UdpSocket::bind(("0.0.0.0", config.port))
-        .map_err(|error| format!("Cannot listen on UDP {}: {error}", config.port))?;
-    socket
-        .set_read_timeout(Some(Duration::from_millis(120)))
-        .map_err(|error| format!("Failed to set socket timeout: {error}"))?;
-
-    let mut packet_buffer = vec![0_u8; UDP_PACKET_SIZE];
     let mut jitter = JitterBuffer::new(
         config.jitter_startup_packets,
         config.jitter_max_pending_packets,
     );
     let mut resampler = ResamplerState::default();
     let mut ordered_input = VecDeque::<f32>::new();
+    let mut opus_decoder: Option<OpusDecoder> = None;
+    let mut opus_scratch = vec![0.0_f32; OPUS_MAX_FRAME_SIZE * 2];
     let mut current_session: Option<u64> = None;
-    let mut current_format: Option<(u32, u16)> = None;
+    let mut current_format: Option<(u32, u16, u16)> = None;
 
     while !stop.load(Ordering::Relaxed) {
-        match socket.recv_from(&mut packet_buffer) {
-            Ok((size, source)) => {
+        match packet_rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(incoming) => {
                 let parse_result = parse_stream_packet(
-                    &packet_buffer[..size],
+                    &incoming.raw,
                     config.secure_mode,
                     pairing_key.as_ref(),
                 );
@@ -1793,7 +2381,12 @@ fn run_receiver(
                 match parse_result {
                     Ok(packet) => {
                         metrics.packets_received.fetch_add(1, Ordering::Relaxed);
-                        let source_ip = source.ip().to_string();
+                        let codec_label = if packet.payload_format == PROTOCOL_PAYLOAD_OPUS {
+                            "opus"
+                        } else {
+                            "pcm16"
+                        };
+                        let source_ip = incoming.source_ip;
                         let device_name = metrics
                             .known_device_names
                             .lock()
@@ -1808,16 +2401,18 @@ fn run_receiver(
                             });
                             *client = Some(ConnectedClientState {
                                 ip: source_ip,
-                                source_port: source.port(),
+                                source_port: incoming.source_port,
                                 device_name: merged_name,
                                 session_id: packet.session_id,
                                 sample_rate: packet.sample_rate,
                                 channels: packet.channels,
                                 encrypted: packet.encrypted,
+                                codec: codec_label,
+                                transport: incoming.transport,
                                 last_packet_at: Instant::now(),
                             });
                         }
-                        if packet.channels == 0 || packet.sample_rate == 0 {
+                        if packet.channels == 0 || packet.channels > 2 || packet.sample_rate == 0 {
                             metrics.parse_errors.fetch_add(1, Ordering::Relaxed);
                             set_last_error(
                                 &metrics,
@@ -1826,7 +2421,7 @@ fn run_receiver(
                             continue;
                         }
 
-                        let fmt = (packet.sample_rate, packet.channels);
+                        let fmt = (packet.sample_rate, packet.channels, packet.payload_format);
                         if current_session != Some(packet.session_id) || current_format != Some(fmt)
                         {
                             current_session = Some(packet.session_id);
@@ -1836,19 +2431,80 @@ fn run_receiver(
                             ordered_input.clear();
                             metrics.has_rtt.store(false, Ordering::Relaxed);
                             metrics.last_rtt_ms.store(0, Ordering::Relaxed);
+                            opus_decoder = if packet.payload_format == PROTOCOL_PAYLOAD_OPUS {
+                                OpusDecoder::new(
+                                    packet.sample_rate as i32,
+                                    usize::from(packet.channels),
+                                )
+                                .ok()
+                            } else {
+                                None
+                            };
                             if let Ok(mut output) = queue.lock() {
                                 output.clear();
                             }
                         }
 
-                        jitter.push_packet(
+                        let in_channels = usize::from(packet.channels);
+                        let is_opus = packet.payload_format == PROTOCOL_PAYLOAD_OPUS;
+                        jitter.push_frame(
                             packet.sequence,
-                            packet.samples,
+                            packet.frame,
+                            in_channels,
                             &mut ordered_input,
                             &metrics,
+                            |maybe_frame, missing_frames| match maybe_frame {
+                                Some(AudioFrame::Pcm16(samples)) => samples,
+                                Some(AudioFrame::Opus(bytes)) => {
+                                    if let Some(decoder) = opus_decoder.as_mut() {
+                                        let needed = OPUS_MAX_FRAME_SIZE * in_channels;
+                                        if opus_scratch.len() < needed {
+                                            opus_scratch.resize(needed, 0.0);
+                                        }
+                                        match decoder.decode(
+                                            &bytes,
+                                            OPUS_MAX_FRAME_SIZE,
+                                            &mut opus_scratch[..needed],
+                                        ) {
+                                            Ok(decoded_frames) => {
+                                                opus_scratch[..decoded_frames * in_channels]
+                                                    .to_vec()
+                                            }
+                                            Err(_) => {
+                                                metrics
+                                                    .parse_errors
+                                                    .fetch_add(1, Ordering::Relaxed);
+                                                Vec::new()
+                                            }
+                                        }
+                                    } else {
+                                        Vec::new()
+                                    }
+                                }
+                                None => {
+                                    let clamped = missing_frames.clamp(120, OPUS_MAX_FRAME_SIZE);
+                                    if is_opus {
+                                        if let Some(decoder) = opus_decoder.as_mut() {
+                                            let needed = clamped * in_channels;
+                                            if opus_scratch.len() < needed {
+                                                opus_scratch.resize(needed, 0.0);
+                                            }
+                                            if let Ok(decoded_frames) = decoder.decode(
+                                                &[],
+                                                clamped,
+                                                &mut opus_scratch[..needed],
+                                            ) {
+                                                return opus_scratch[..decoded_frames * in_channels]
+                                                    .to_vec();
+                                            }
+                                        }
+                                    }
+                                    vec![0.0; clamped * in_channels]
+                                }
+                            },
                         );
+
                         if !ordered_input.is_empty() {
-                            let in_channels = usize::from(packet.channels);
                             let aligned_len = (ordered_input.len() / in_channels) * in_channels;
                             if aligned_len > 0 {
                                 let raw: Vec<f32> = ordered_input.drain(..aligned_len).collect();
@@ -1887,12 +2543,8 @@ fn run_receiver(
                     }
                 }
             }
-            Err(error)
-                if error.kind() == std::io::ErrorKind::WouldBlock
-                    || error.kind() == std::io::ErrorKind::TimedOut => {}
-            Err(error) => {
-                return Err(format!("UDP receive error: {error}"));
-            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
 
@@ -2058,7 +2710,7 @@ fn parse_stream_packet(
     let sample_rate = u32::from_le_bytes([packet[20], packet[21], packet[22], packet[23]]);
     let channels = u16::from_le_bytes([packet[24], packet[25]]);
     let payload_format = u16::from_le_bytes([packet[26], packet[27]]);
-    if payload_format != PROTOCOL_PAYLOAD_PCM16 {
+    if payload_format != PROTOCOL_PAYLOAD_PCM16 && payload_format != PROTOCOL_PAYLOAD_OPUS {
         return Err(PacketError::Parse(format!(
             "Unsupported payload format {payload_format}.",
         )));
@@ -2084,17 +2736,25 @@ fn parse_stream_packet(
         payload.to_vec()
     };
 
-    if audio_bytes.len() % 2 != 0 {
-        return Err(PacketError::Parse(String::from(
-            "PCM payload is not aligned to 16-bit samples.",
-        )));
-    }
+    let frame = if payload_format == PROTOCOL_PAYLOAD_OPUS {
+        if audio_bytes.is_empty() {
+            return Err(PacketError::Parse(String::from("Empty Opus packet.")));
+        }
+        AudioFrame::Opus(audio_bytes)
+    } else {
+        if audio_bytes.len() % 2 != 0 {
+            return Err(PacketError::Parse(String::from(
+                "PCM payload is not aligned to 16-bit samples.",
+            )));
+        }
 
-    let mut samples = Vec::with_capacity(audio_bytes.len() / 2);
-    for chunk in audio_bytes.chunks_exact(2) {
-        let value = i16::from_le_bytes([chunk[0], chunk[1]]);
-        samples.push(value as f32 / i16::MAX as f32);
-    }
+        let mut samples = Vec::with_capacity(audio_bytes.len() / 2);
+        for chunk in audio_bytes.chunks_exact(2) {
+            let value = i16::from_le_bytes([chunk[0], chunk[1]]);
+            samples.push(value as f32 / i16::MAX as f32);
+        }
+        AudioFrame::Pcm16(samples)
+    };
 
     Ok(StreamPacket {
         sequence,
@@ -2102,7 +2762,8 @@ fn parse_stream_packet(
         sample_rate,
         channels,
         encrypted,
-        samples,
+        payload_format,
+        frame,
     })
 }
 
@@ -2400,14 +3061,70 @@ fn set_last_error(metrics: &RuntimeMetrics, value: String) {
     }
 }
 
+enum SingleInstance {
+    Primary(TcpListener),
+    AlreadyRunning,
+    Unavailable,
+}
+
+fn acquire_single_instance() -> SingleInstance {
+    match TcpListener::bind(SINGLE_INSTANCE_ADDR) {
+        Ok(listener) => SingleInstance::Primary(listener),
+        Err(_) => {
+            let addr = SINGLE_INSTANCE_ADDR.parse().ok();
+            if let Some(addr) = addr {
+                if let Ok(mut stream) =
+                    TcpStream::connect_timeout(&addr, Duration::from_millis(300))
+                {
+                    let _ = stream.set_read_timeout(Some(Duration::from_millis(300)));
+                    let _ = stream.write_all(b"MICOWIRELESS_SHOW\n");
+                    let mut buf = [0_u8; 32];
+                    if let Ok(n) = stream.read(&mut buf) {
+                        if buf[..n].starts_with(b"MICOWIRELESS_OK") {
+                            return SingleInstance::AlreadyRunning;
+                        }
+                    }
+                }
+            }
+            SingleInstance::Unavailable
+        }
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let instance_listener = match acquire_single_instance() {
+        SingleInstance::Primary(listener) => Some(listener),
+        SingleInstance::AlreadyRunning => return,
+        SingleInstance::Unavailable => None,
+    };
+
+    #[cfg_attr(feature = "ms-store", allow(unused_mut))]
+    let mut builder = tauri::Builder::default()
         .manage(AppState::default())
         .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_process::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
-        .setup(|app| {
+        .plugin(tauri_plugin_process::init());
+    #[cfg(not(feature = "ms-store"))]
+    {
+        builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+    }
+
+    builder
+        .setup(move |app| {
+            if let Some(listener) = instance_listener {
+                let handle = app.handle().clone();
+                thread::spawn(move || {
+                    for stream in listener.incoming().flatten() {
+                        let mut stream = stream;
+                        let mut buf = [0_u8; 64];
+                        let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+                        let _ = stream.read(&mut buf);
+                        let _ = stream.write_all(b"MICOWIRELESS_OK\n");
+                        show_main_window(&handle);
+                    }
+                });
+            }
+
             let state = app.state::<AppState>();
             let system_pt = detect_system_is_pt();
             state.system_is_pt.store(system_pt, Ordering::Relaxed);
@@ -2550,11 +3267,15 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             is_portable_mode,
+            is_store_build,
             list_local_ipv4,
             list_output_devices,
             check_virtual_audio,
             install_vb_cable,
             open_windows_sound_settings,
+            check_usb_status,
+            setup_usb_tunnel,
+            install_platform_tools,
             load_settings,
             save_settings,
             get_autostart,
@@ -2645,7 +3366,11 @@ mod tests {
         assert_eq!(parsed.sample_rate, 48_000);
         assert_eq!(parsed.channels, 1);
         assert!(!parsed.encrypted);
-        assert_eq!(parsed.samples.len(), 3);
+        assert_eq!(parsed.payload_format, PROTOCOL_PAYLOAD_PCM16);
+        let AudioFrame::Pcm16(samples) = parsed.frame else {
+            panic!("expected PCM16 frame");
+        };
+        assert_eq!(samples.len(), 3);
     }
 
     #[test]
@@ -2657,7 +3382,10 @@ mod tests {
         assert_eq!(parsed.session_id, 500);
         assert_eq!(parsed.sample_rate, 48_000);
         assert!(parsed.encrypted);
-        assert_eq!(parsed.samples.len(), 2);
+        let AudioFrame::Pcm16(samples) = parsed.frame else {
+            panic!("expected PCM16 frame");
+        };
+        assert_eq!(samples.len(), 2);
     }
 
     #[test]
@@ -2693,7 +3421,10 @@ mod tests {
         assert_eq!(parsed.sequence, 12);
         assert_eq!(parsed.session_id, 999);
         assert_eq!(parsed.channels, 2);
-        assert_eq!(parsed.samples.len(), 5760);
+        let AudioFrame::Pcm16(samples) = parsed.frame else {
+            panic!("expected PCM16 frame");
+        };
+        assert_eq!(samples.len(), 5760);
     }
 
     #[test]
@@ -2979,5 +3710,119 @@ mod tests {
         stop.store(true, Ordering::Relaxed);
         let join_result = worker.join().expect("join worker");
         assert!(join_result.is_ok(), "discovery worker should stop cleanly");
+    }
+
+    #[test]
+    fn opus_roundtrip_encrypted_mow2_packet() {
+        use rusty_opus::{Application, OpusEncoder};
+
+        let key = derive_pairing_key("OPUS1234");
+        for channels in [1_usize, 2_usize] {
+            let mut encoder =
+                OpusEncoder::new(48_000, channels, Application::Voip).expect("opus encoder");
+            let frame_size = 960; // 20ms @ 48kHz
+            let mut pcm_in = vec![0.0_f32; frame_size * channels];
+            for i in 0..frame_size {
+                let sample = (i as f32 * 440.0 * 2.0 * std::f32::consts::PI / 48_000.0).sin() * 0.4;
+                for ch in 0..channels {
+                    pcm_in[i * channels + ch] = sample;
+                }
+            }
+            let mut encoded = vec![0_u8; 1500];
+            let encoded_len = encoder
+                .encode(&pcm_in, frame_size, &mut encoded)
+                .expect("encode opus");
+            encoded.truncate(encoded_len);
+
+            let mut header = [0_u8; PROTOCOL_HEADER_LEN];
+            header[0..4].copy_from_slice(&PROTOCOL_MAGIC);
+            header[4] = PROTOCOL_VERSION;
+            header[5] = PROTOCOL_FLAG_ENCRYPTED;
+            let payload_len = encoded.len() + 16;
+            header[6..8].copy_from_slice(&(payload_len as u16).to_le_bytes());
+            header[8..12].copy_from_slice(&42_u32.to_le_bytes());
+            header[12..20].copy_from_slice(&777_u64.to_le_bytes());
+            header[20..24].copy_from_slice(&48_000_u32.to_le_bytes());
+            header[24..26].copy_from_slice(&(channels as u16).to_le_bytes());
+            header[26..28].copy_from_slice(&PROTOCOL_PAYLOAD_OPUS.to_le_bytes());
+
+            let cipher = ChaCha20Poly1305::new_from_slice(&key).expect("cipher");
+            let nonce = build_nonce(777, 42);
+            let ciphertext = cipher
+                .encrypt(
+                    Nonce::from_slice(&nonce),
+                    chacha20poly1305::aead::Payload {
+                        msg: &encoded,
+                        aad: &header,
+                    },
+                )
+                .expect("encrypt opus");
+
+            let mut packet = Vec::with_capacity(PROTOCOL_HEADER_LEN + ciphertext.len());
+            packet.extend_from_slice(&header);
+            packet.extend_from_slice(&ciphertext);
+
+            let parsed = parse_stream_packet(&packet, true, Some(&key)).expect("parse opus");
+            assert_eq!(parsed.payload_format, PROTOCOL_PAYLOAD_OPUS);
+            assert_eq!(parsed.channels, channels as u16);
+            let AudioFrame::Opus(opus_bytes) = parsed.frame else {
+                panic!("expected Opus frame");
+            };
+
+            let mut decoder = OpusDecoder::new(48_000, channels).expect("opus decoder");
+            let mut decoded = vec![0.0_f32; OPUS_MAX_FRAME_SIZE * channels];
+            let frames = decoder
+                .decode(&opus_bytes, OPUS_MAX_FRAME_SIZE, &mut decoded)
+                .expect("decode opus");
+            assert_eq!(frames, frame_size);
+
+            // Confirm PLC returns valid frame count on empty slice.
+            let plc_frames = decoder
+                .decode(&[], frame_size, &mut decoded)
+                .expect("opus plc");
+            assert_eq!(plc_frames, frame_size);
+        }
+    }
+
+    #[test]
+    fn tcp_frame_encoding_and_decoding() {
+        let audio_payload = vec![1_u8, 2, 3, 4, 5];
+        let framed = wrap_tcp_frame(TCP_FRAME_AUDIO, &audio_payload).expect("wrap");
+        assert_eq!(framed[0], TCP_FRAME_AUDIO);
+        assert_eq!(u16::from_le_bytes([framed[1], framed[2]]), 5);
+
+        let mut cursor = std::io::Cursor::new(framed);
+        let (frame_type, body) = read_tcp_frame(&mut cursor).expect("read");
+        assert_eq!(frame_type, TCP_FRAME_AUDIO);
+        assert_eq!(body, audio_payload);
+    }
+
+    #[test]
+    fn firewall_status_includes_reason_code_and_adb_parser() {
+        assert_eq!(
+            classify_firewall_status("Private", true, true, true, 49000, 49001).reason_code,
+            "blocked_rule"
+        );
+        assert_eq!(
+            classify_firewall_status("Private", true, false, false, 49000, 49001).reason_code,
+            "missing_rule"
+        );
+        assert_eq!(
+            classify_firewall_status("Public", true, true, false, 49000, 49001).reason_code,
+            "allowed_public"
+        );
+        assert_eq!(
+            classify_firewall_status("Private", true, true, false, 49000, 49001).reason_code,
+            "allowed_private"
+        );
+        assert_eq!(
+            classify_firewall_status("Public", false, false, false, 49000, 49001).reason_code,
+            "firewall_disabled"
+        );
+
+        let adb_out = "List of devices attached\nR58T12345AB\tdevice\nemulator-5554\toffline\n";
+        assert_eq!(parse_adb_devices(adb_out), vec![String::from("R58T12345AB")]);
+        assert!(is_usb_tethering_ip("192.168.42.129"));
+        assert!(!is_usb_tethering_ip("192.168.1.100"));
     }
 }

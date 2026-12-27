@@ -57,6 +57,18 @@ class AppPrefs(context: Context) {
         get() = prefs.getString(KEY_THEME_MODE, THEME_AUTO).orEmpty().ifBlank { THEME_AUTO }
         set(value) = prefs.edit().putString(KEY_THEME_MODE, value).apply()
 
+    var codec: String
+        get() = prefs.getString(KEY_CODEC, CODEC_OPUS).orEmpty().ifBlank { CODEC_OPUS }
+        set(value) = prefs.edit().putString(KEY_CODEC, value).apply()
+
+    var opusBitrateKbps: Int
+        get() = prefs.getInt(KEY_OPUS_BITRATE_KBPS, DEFAULT_OPUS_BITRATE_KBPS)
+        set(value) = prefs.edit().putInt(KEY_OPUS_BITRATE_KBPS, value).apply()
+
+    var transportMode: String
+        get() = prefs.getString(KEY_TRANSPORT_MODE, TRANSPORT_WIFI).orEmpty().ifBlank { TRANSPORT_WIFI }
+        set(value) = prefs.edit().putString(KEY_TRANSPORT_MODE, value).apply()
+
     companion object {
         private const val PREFS_NAME = "micowireless_prefs"
         private const val KEY_TARGET_IP = "targetIp"
@@ -70,10 +82,20 @@ class AppPrefs(context: Context) {
         private const val KEY_NOISE_SUPPRESS = "noiseSuppress"
         private const val KEY_INPUT_DEVICE_ID = "inputDeviceId"
         private const val KEY_THEME_MODE = "themeMode"
+        private const val KEY_CODEC = "codec"
+        private const val KEY_OPUS_BITRATE_KBPS = "opusBitrateKbps"
+        private const val KEY_TRANSPORT_MODE = "transportMode"
 
         const val THEME_AUTO = "auto"
         const val THEME_LIGHT = "light"
         const val THEME_DARK = "dark"
+
+        const val CODEC_OPUS = "opus"
+        const val CODEC_PCM16 = "pcm16"
+        const val DEFAULT_OPUS_BITRATE_KBPS = 64
+
+        const val TRANSPORT_WIFI = "wifi"
+        const val TRANSPORT_USB = "usb"
 
         const val DEFAULT_TARGET_IP = "192.168.1.100"
         const val DEFAULT_PORT = 49000

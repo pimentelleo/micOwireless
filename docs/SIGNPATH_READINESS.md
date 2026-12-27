@@ -15,7 +15,7 @@ This checklist maps the repository to the practical requirements for applying to
 | Team roles defined (Committers/Reviewers/Approvers) | ✅ | `CODE_SIGNING_POLICY.md` |
 | Uninstallation guidance exists | ✅ | `README.md` uninstall section |
 | Release artifacts from verifiable CI build | ✅ | `.github/workflows/release.yml` |
-| Product/version metadata aligned for release artifacts | ✅ | `desktop/package.json`, `desktop/src-tauri/Cargo.toml`, `desktop/src-tauri/tauri.conf.json`, `mobile/pubspec.yaml` |
+| Product/version metadata aligned for release artifacts | ✅ | `desktop/package.json`, `desktop/src-tauri/Cargo.toml`, `desktop/src-tauri/tauri.conf.json`, `mobile/app/build.gradle.kts` |
 
 ## Operational prerequisites before applying
 

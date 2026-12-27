@@ -1,6 +1,6 @@
 # micOwireless
 
-Open-source wireless microphone system inspired by WoMIC, with glassmorphism UI and Material 3 design language.
+Open-source wireless & USB microphone system inspired by WoMIC, featuring native Kotlin Android capture, Rust/Tauri Windows receiver, Opus/PCM16 codecs, QR code pairing, and `ChaCha20-Poly1305` encryption.
 
 <p align="left">
   <a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22dev.micowireless.micowireless_mobile%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2Fpimentelleo%2FmicOwireless%22%2C%22author%22%3A%22pimentelleo%22%2C%22name%22%3A%22MicOWireless%22%7D">
@@ -17,216 +17,74 @@ Open-source wireless microphone system inspired by WoMIC, with glassmorphism UI 
   </a>
 </p>
 
-## What this app does
+## Key features
 
-- It is a single system that requires **both apps together**: Android (microphone sender) + Windows (audio receiver).
-- Uses your Android phone microphone as a wireless mic for your Windows PC.
-- Solves the "no mic / bad mic on PC" problem for calls and streaming tools.
-- Routes audio to apps like Discord, OBS, and Meet (optionally via virtual audio cable).
-- Streams over local Wi-Fi with desktop discovery and optional pair-code encryption.
+- **Two apps working together:** Android (microphone sender, 100% native Kotlin) + Windows (audio receiver, Rust + Tauri v2 + React).
+- **Opus & PCM16 codecs:** Low-bandwidth `Opus` (32 / 64 / 96 / 128 kbps) via native Android `MediaCodec` and pure-Rust `rusty-opus` decoder with PLC (automatic fallback to `PCM16` on Android 9).
+- **Wi-Fi (UDP) & USB Cable (TCP / ADB):** Stream over local Wi-Fi with discovery + latency heartbeat, or over USB cable via `adb reverse` (`127.0.0.1`) or USB Tethering.
+- **End-to-end encryption:** Optional `ChaCha20-Poly1305` AEAD using a persisted pairing code (or instant **QR Code pairing**).
+- **Product polish:**
+  - Persistent settings, single-instance guard, system tray, minimize-to-tray, and Windows autostart.
+  - Real-time **VU meter**, **Mute** (Desktop, tray, Android UI, notification action, Quick Settings Tile), and **Gain** (`0%–200%`).
+  - Automatic output resampling (`44.1 / 48 / 96 kHz`) and true **Stereo** passthrough.
+  - Automatic virtual audio cable detection + 1-click **VB-CABLE** setup helper (credits VB-Audio donationware at [vb-cable.com](https://vb-audio.com/Cable/)).
+  - Windows Firewall diagnostics with 1-click Admin rule helper.
+  - **Auto / Light / Dark Mode** and **PT-BR / EN** localization on both apps.
+  - Automatic **pause/resume on incoming phone calls** (`AudioFocus`) and resilient foreground service (`START_STICKY`, WakeLock, Wi-Fi Low-Latency lock).
+  - Signed Desktop auto-updater (GitHub Releases builds) + separate manual Microsoft Store MSIX build mode (`--features ms-store`, see [docs/MICROSOFT_STORE.md](docs/MICROSOFT_STORE.md)).
 
 ## User quick start (Windows + Android together)
 
-If you only want to use the app (not develop it), follow this section.  
-Important: this is **not** two standalone apps — the Android app depends on the Windows app running, and vice versa.
+Download the latest release from [GitHub Releases](https://github.com/pimentelleo/micOwireless/releases):
+- Windows installer: `.msi` or `.exe` (includes signed auto-updater)
+- Windows portable: `.zip` (extract and run)
+- Android APK: `.apk` (or use Obtainium below)
+- Integrity checksums: `SHA256SUMS.txt`
 
-### Download
+### Obtainium (recommended for Android auto-updates)
 
-Get the latest binaries from GitHub Releases:
-
-- Release page: [https://github.com/pimentelleo/micOwireless/releases](https://github.com/pimentelleo/micOwireless/releases)
-- Windows installer: `.msi` or `.exe`
-- Windows portable: `.zip` (extract and run, no installation)
-- Android app: `.apk`
-- Checksums: `SHA256SUMS.txt` (published with every release)
-
-#### Obtainium (recommended for Android auto-updates)
-
-- **Quick install:** [**Open & Install MicOWireless in Obtainium (1-tap)**](https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22dev.micowireless.micowireless_mobile%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2Fpimentelleo%2FmicOwireless%22%2C%22author%22%3A%22pimentelleo%22%2C%22name%22%3A%22MicOWireless%22%7D) — or add `https://github.com/pimentelleo/micOwireless` manually in Obtainium.
+- **Quick install:** [**Open & Install MicOWireless in Obtainium (1-tap)**](https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22dev.micowireless.micowireless_mobile%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2Fpimentelleo%2FmicOwireless%22%2C%22author%22%3A%22pimentelleo%22%2C%22name%22%3A%22MicOWireless%22%7D)
 
 [![Get it on Obtainium](assets/badge-obtainium.png)](https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22dev.micowireless.micowireless_mobile%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2Fpimentelleo%2FmicOwireless%22%2C%22author%22%3A%22pimentelleo%22%2C%22name%22%3A%22MicOWireless%22%7D)
 
-- Automatically tracks signed `.apk` releases from this GitHub repository.
-- Optional certificate pinning (SHA-256 fingerprint of the Android release signing certificate):
+- Optional certificate pinning (SHA-256 fingerprint):
   `A4:B4:06:6D:A3:39:AA:5E:A1:8F:2E:B7:C4:5F:1D:E8:75:1B:E8:A6:DB:37:96:F9:DD:C3:B7:FB:82:8B:79:4D`
-- Reminder: **micOwireless Desktop on Windows is still required** alongside the Android app.
 
-### What to install on Windows
+### Virtual microphone (VB-CABLE)
 
-1. **micOwireless Desktop** from the latest release:
-   - Installer mode: `.msi` or `.exe`
-   - Portable mode: `.zip` (extract and run `micOwireless-desktop.exe`)
-2. **Optional (recommended for Discord/OBS/Meet):** [VB-CABLE](https://vb-audio.com/Cable/) or another virtual audio cable.
-3. **WebView2 Runtime** (usually already available on Windows 10/11).
-4. Nothing else is required for end users (no Node.js, Rust, or Visual Studio tools).
+To route phone audio into Discord, Meet, Zoom, Teams, or OBS without speaker feedback, Windows requires a virtual audio cable.
+- On launch, **micOwireless Desktop** automatically detects existing virtual cables (`CABLE Input`, VoiceMeeter, etc.).
+- If none is found, click **Install VB-CABLE (Admin)** inside the app (or download directly from [vb-cable.com](https://vb-audio.com/Cable/)). VB-CABLE is free donationware developed by **VB-Audio**.
 
-Note: VB-CABLE is a third-party driver and remains an optional separate install.  
-WebView2 is not bundled in the installer. If your environment does not have it, install it manually from Microsoft: [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
+### Pairing & streaming
 
-### Minimum user requirements
+1. **Wi-Fi mode (default):** Start the receiver on Desktop, click **Show QR Code**, and tap **Scan QR** on Android (or tap **Discover**). Tap **Start Streaming**.
+2. **USB mode (lowest latency):** Connect via USB cable with **USB Debugging** enabled, click **Connect via USB (ADB)** on Desktop, select **USB (Cable)** on Android, and tap **Start Streaming**. *(Alternatively, enable **USB Tethering** without ADB and use the highlighted IP.)*
+3. In Discord / OBS / Meet, select **CABLE Output** (or your virtual cable output) as your microphone input.
 
-1. Windows 10 or 11 (x64).
-2. Android phone (APK is currently provided for Android release flow).
-3. Phone and PC on the same Wi-Fi/LAN.
-4. Local firewall allowing UDP on the selected port (default `49000`) and `port + 1` for discovery.
+## Repository layout & docs
 
-## How to use
+- `mobile/` — Native Kotlin Android app (Material 3 DayNight XML, `StreamForegroundService`, `OpusAudioEncoder`, `QrScanActivity`, `StreamTileService`)
+- `desktop/` — Tauri v2 app (Rust backend with `rusty-opus` + `cpal` + UDP/TCP + React/TypeScript UI)
+- `desktop/msstore/` — Manual Microsoft Store MSIX packaging script (`--features ms-store`, no self-updater)
+- `docs/RELEASE.md`, `docs/MICROSOFT_STORE.md`, `docs/E2E_VALIDATION_MATRIX.md`, `docs/SIGNPATH_READINESS.md`
+- `PRIVACY_POLICY.md`, `CODE_SIGNING_POLICY.md`
 
-1. Open **micOwireless Desktop** on Windows (`.msi/.exe` install or portable `.zip` extraction).
-2. In Desktop:
-   - Keep port `49000` (or choose another one).
-   - Choose output device:
-     - `CABLE Input` (or equivalent) if you want to use it as a mic in other apps.
-     - Speakers/headphones if you only want local monitoring.
-   - Optional (experimental): tune **Receiver Tuning** (jitter startup/max pending and max output buffer).
-   - Optional: enable **Secure mode** and define a pair code.
-   - Click **Start Receiver**.
-3. Install and open **micOwireless Mobile** on Android.
-4. In Mobile:
-   - Tap **Discover** (or enter desktop IP + port manually).
-   - If secure mode is on, use the same pair code.
-   - Optional (experimental): tune **Streaming Lab** (packet duration, mono/stereo, AGC/echo/noise processing).
-   - Tap **Start Streaming**.
-5. In Discord/OBS/Meet, select the virtual cable output as the microphone input.
+## Protocol (`mow2` v2)
 
-### Uninstall
+- 28-byte little-endian header: `"MOW2"`, version `2`, flags (`0x01` encrypted), `u16` payload len, `u32` seq, `u64` session ID, `u32` sample rate (`48000`), `u16` channels (`1`/`2`), `u16` payload format (`1` = PCM16, `2` = Opus).
+- Optional AEAD encryption: `ChaCha20-Poly1305`, key = `SHA-256(pair_code.trim())`, 12-byte nonce = `session_id LE || seq LE`, AAD = 28-byte header.
+- Transports: UDP on `port` + UDP discovery/heartbeat on `port + 1`, OR TCP framed (`[type: u8, len: u16 LE, payload]`) on `port` for USB `adb reverse`.
 
-1. Windows (installer mode): open **Settings > Apps > Installed apps**, find **micOwireless Desktop**, and uninstall.
-2. Windows (portable mode): delete the extracted portable folder.
-3. Android: uninstall **micOwireless Mobile** from the system app settings.
-4. Optional: uninstall VB-CABLE separately if you no longer need virtual audio routing.
-
-## User troubleshooting
-
-- No desktop found on mobile:
-  - Check both devices are on the same network.
-  - Confirm receiver is running on Windows.
-  - Confirm firewall allows UDP on `49000` and `49001` (or your custom port pair).
-- Secure stream not connecting:
-  - Pair code must match exactly in both apps.
-  - Secure mode must be enabled on both apps or disabled on both.
-- Crackling or unstable audio:
-  - Prefer 5 GHz Wi-Fi.
-  - Reduce network congestion.
-  - Close CPU-heavy background apps.
-- Stream stops when Android screen turns off:
-  - Keep the app updated (Android now uses a foreground streaming service).
-  - Do not dismiss the persistent streaming notification while transmitting.
-  - Set battery mode to unrestricted for micOwireless on aggressive OEM ROMs.
-
-## For developers
-
-### Repository layout
-
-- `mobile/` - Native Kotlin Android app (Material 3 UI, foreground audio capture service, UDP discovery & stream sender)
-- `desktop/` - Tauri app (Rust receiver + React UI)
-
-### Protocol
-
-- Protocol ID: `mow2`
-- Transport: UDP
-- Discovery: UDP broadcast on `audio_port + 1`
-- Audio payload: PCM16 mono (default 48 kHz)
-- Optional encryption: ChaCha20-Poly1305 with pair-code-derived key
-
-### Development requirements
-
-#### Windows desktop
-
-1. [Node.js 20+](https://nodejs.org/en/download)
-2. [Rust (rustup, MSVC target)](https://rustup.rs/)
-3. [Visual Studio 2022 Build Tools (Desktop development with C++)](https://visualstudio.microsoft.com/visual-cpp-build-tools/)
-
-#### Mobile (native Android Kotlin)
-
-1. JDK 17+ (e.g., Temurin)
-2. Android SDK (API 36) / [Android Studio](https://developer.android.com/studio)
-
-### Setup
-
-#### Desktop
+## Development checks
 
 ```powershell
-cd desktop
-npm install
-npm run tauri dev
+# Desktop frontend
+cd desktop && npm install && npm run build
+
+# Desktop Rust backend
+cd desktop\src-tauri && cargo check && cargo test
+
+# Android Kotlin
+cd mobile && .\gradlew.bat testDebugUnitTest assembleDebug
 ```
-
-#### Mobile (native Android Kotlin)
-
-```powershell
-cd mobile
-.\gradlew.bat testDebugUnitTest assembleDebug
-```
-
-For signed release APK builds, pass `-PversionName=X.Y.Z -PversionCode=NNN` with the `ANDROID_KEYSTORE_*` environment variables (or `mobile/key.properties`).
-
-### Development checks
-
-#### Mobile
-
-```powershell
-cd mobile
-.\gradlew.bat testDebugUnitTest assembleDebug
-```
-
-#### Desktop frontend
-
-```powershell
-cd desktop
-npm run build
-```
-
-#### Desktop Rust backend
-
-```powershell
-cd desktop\src-tauri
-cargo check
-```
-
-#### Rust protocol/discovery tests
-
-```powershell
-cd desktop\src-tauri
-cargo test
-```
-
-### Release automation
-
-Every push to `main` triggers `.github/workflows/release.yml`, which:
-
-1. Calculates the next SemVer automatically from commit messages.
-2. Builds Windows installers (`.msi` + `.exe`), Windows portable ZIP (`.zip`), and Android release APK.
-3. Creates the release tag (`vX.Y.Z`) in the same workflow.
-4. Publishes all assets to the matching GitHub Release.
-
-SemVer bump rules:
-
-- `BREAKING CHANGE` or `type(scope)!:` -> major
-- `feat:` -> minor
-- anything else -> patch
-
-For Windows trust/reputation, configure Authenticode signing secrets described in `docs/RELEASE.md` (`WINDOWS_CODESIGN_CERT_PFX_BASE64` and `WINDOWS_CODESIGN_CERT_PASSWORD`).
-
-## Code signing policy
-
-- [Code signing policy](CODE_SIGNING_POLICY.md)
-- [Privacy policy](PRIVACY_POLICY.md)
-- [SignPath readiness checklist](docs/SIGNPATH_READINESS.md)
-
-## Validation references
-
-- `docs/E2E_VALIDATION_MATRIX.md`
-- `docs/TROUBLESHOOTING.md`
-- `docs/RELEASE.md`
-
-## Open-source governance
-
-- `LICENSE`
-- `CODE_OF_CONDUCT.md`
-- `CONTRIBUTING.md`
-- `CODE_SIGNING_POLICY.md`
-- `PRIVACY_POLICY.md`
-- `SECURITY.md`
-- `.github/ISSUE_TEMPLATE/*`
-- `.github/pull_request_template.md`

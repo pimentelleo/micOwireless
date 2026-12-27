@@ -19,6 +19,8 @@ type ConnectedPhone = {
   sampleRate: number;
   channels: number;
   encrypted: boolean;
+  codec: string;
+  transport: string;
   lastSeenMs: number;
 };
 
@@ -42,6 +44,7 @@ type ReceiverStatus = {
 
 type FirewallStatus = {
   status: "ok" | "warning" | "blocked" | "unknown";
+  reasonCode: string;
   networkCategory: string;
   firewallEnabled: boolean;
   hasAllowRule: boolean;
@@ -50,6 +53,15 @@ type FirewallStatus = {
   discoveryPort: number;
   summary: string;
   fixCommand: string;
+};
+
+type UsbStatus = {
+  adbAvailable: boolean;
+  adbPath: string | null;
+  devices: string[];
+  tunnelActive: boolean;
+  port: number;
+  usbTetheringIps: string[];
 };
 
 type VirtualAudioStatus = {
@@ -158,6 +170,11 @@ function App() {
   const [refreshingDevices, setRefreshingDevices] = useState(false);
   const [appVersion, setAppVersion] = useState("");
   const [isPortable, setIsPortable] = useState(false);
+  const [isStoreBuild, setIsStoreBuild] = useState(false);
+  const [usbStatus, setUsbStatus] = useState<UsbStatus | null>(null);
+  const [checkingUsb, setCheckingUsb] = useState(false);
+  const [connectingUsb, setConnectingUsb] = useState(false);
+  const [installingAdb, setInstallingAdb] = useState(false);
   const [availableUpdate, setAvailableUpdate] = useState<Update | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [installingUpdate, setInstallingUpdate] = useState(false);
@@ -274,6 +291,9 @@ function App() {
 
   const checkForUpdates = useCallback(
     async (silent: boolean) => {
+      if (isStoreBuild) {
+        return;
+      }
       setCheckingUpdate(true);
       if (!silent) {
         setUpdateMessage(null);
@@ -297,7 +317,7 @@ function App() {
         setCheckingUpdate(false);
       }
     },
-    [t],
+    [t, isStoreBuild],
   );
 
   const handleInstallUpdate = async () => {
@@ -450,8 +470,9 @@ function App() {
 
   useEffect(() => {
     const bootstrap = async () => {
+      let loadedStoreBuild = false;
       try {
-        const [loaded, devices, ips, vAudio, autostart, version, portable, currentStatus] =
+        const [loaded, devices, ips, vAudio, autostart, version, portable, storeBuild, currentStatus, usb] =
           await Promise.all([
             invoke<DesktopSettings>("load_settings"),
             invoke<string[]>("list_output_devices"),
@@ -460,8 +481,11 @@ function App() {
             invoke<boolean>("get_autostart").catch(() => false),
             getVersion().catch(() => ""),
             invoke<boolean>("is_portable_mode").catch(() => false),
+            invoke<boolean>("is_store_build").catch(() => false),
             invoke<ReceiverStatus>("receiver_status").catch(() => defaultStatus),
+            invoke<UsbStatus>("check_usb_status", { port: 49000 }).catch(() => null),
           ]);
+        loadedStoreBuild = storeBuild;
 
         setLanguage(loaded.language ?? "auto");
         setTheme(loaded.theme ?? "auto");
@@ -481,7 +505,11 @@ function App() {
         setVirtualAudio(vAudio);
         setAppVersion(version);
         setIsPortable(portable);
+        setIsStoreBuild(storeBuild);
         setStatus(currentStatus);
+        if (usb) {
+          setUsbStatus(usb);
+        }
 
         const initialDevice =
           loaded.selectedDevice && devices.includes(loaded.selectedDevice)
@@ -525,7 +553,7 @@ function App() {
         setHydrated(true);
       }
 
-      if (!updateCheckedOnBoot.current) {
+      if (!loadedStoreBuild && !updateCheckedOnBoot.current) {
         updateCheckedOnBoot.current = true;
         void checkForUpdates(true);
       }
@@ -657,6 +685,10 @@ function App() {
   }, [parsedPort]);
 
   const handleInstallVbCable = async () => {
+    if (isStoreBuild) {
+      await openUrl("https://vb-audio.com/Cable/");
+      return;
+    }
     setError(null);
     setVbCableNotice(null);
     setInstallingVbCable(true);
@@ -684,6 +716,57 @@ function App() {
       await invoke("open_windows_sound_settings");
     } catch (err) {
       setError(String(err));
+    }
+  };
+
+  const refreshUsbStatus = async (targetPort = parsedPort) => {
+    if (!Number.isInteger(targetPort) || targetPort < 1 || targetPort > 65534) {
+      return;
+    }
+    setCheckingUsb(true);
+    try {
+      const result = await invoke<UsbStatus>("check_usb_status", { port: targetPort });
+      setUsbStatus(result);
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setCheckingUsb(false);
+    }
+  };
+
+  const handleSetupUsbTunnel = async () => {
+    if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65534) {
+      setError(t.errInvalidPort);
+      return;
+    }
+    setError(null);
+    setConnectingUsb(true);
+    try {
+      const result = await invoke<UsbStatus>("setup_usb_tunnel", { port: parsedPort });
+      setUsbStatus(result);
+      setNotice(t.usbTunnelActiveNotice(parsedPort));
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setConnectingUsb(false);
+    }
+  };
+
+  const handleInstallPlatformTools = async () => {
+    if (isStoreBuild) {
+      await openUrl("https://developer.android.com/tools/releases/platform-tools");
+      return;
+    }
+    setError(null);
+    setInstallingAdb(true);
+    try {
+      const result = await invoke<UsbStatus>("install_platform_tools", { port: parsedPort });
+      setUsbStatus(result);
+      setNotice(t.usbAdbInstalledNotice);
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setInstallingAdb(false);
     }
   };
 
@@ -785,6 +868,7 @@ function App() {
             <div className="title-row">
               <h1>micOwireless</h1>
               {appVersion ? <span className="chip">v{appVersion}</span> : null}
+              {isStoreBuild ? <span className="chip chip-live">{t.storeBadge}</span> : null}
               {isPortable ? <span className="chip chip-warn">{t.portableBadge}</span> : null}
             </div>
             <p>{t.subtitle}</p>
@@ -838,14 +922,16 @@ function App() {
                 </button>
               </div>
             </div>
-            <button
-              type="button"
-              className="compact-btn"
-              onClick={() => void checkForUpdates(false)}
-              disabled={checkingUpdate || installingUpdate}
-            >
-              {checkingUpdate ? t.checkingUpdates : t.checkUpdates}
-            </button>
+            {!isStoreBuild ? (
+              <button
+                type="button"
+                className="compact-btn"
+                onClick={() => void checkForUpdates(false)}
+                disabled={checkingUpdate || installingUpdate}
+              >
+                {checkingUpdate ? t.checkingUpdates : t.checkUpdates}
+              </button>
+            ) : null}
           </div>
         </div>
         {updateMessage && !availableUpdate ? <small>{updateMessage}</small> : null}
@@ -883,7 +969,7 @@ function App() {
         </nav>
       </section>
 
-      {availableUpdate ? (
+      {!isStoreBuild && availableUpdate ? (
         <section className="glass-card update-card">
           <h2>{t.updateAvailableTitle(availableUpdate.version)}</h2>
           <p>
@@ -956,7 +1042,11 @@ function App() {
                       onClick={() => void handleInstallVbCable()}
                       disabled={installingVbCable}
                     >
-                      {installingVbCable ? t.installingVbCable : t.installVbCable}
+                      {isStoreBuild
+                        ? t.openVbCablePage
+                        : installingVbCable
+                          ? t.installingVbCable
+                          : t.installVbCable}
                     </button>
                   )}
                   <button type="button" className="compact-btn" onClick={() => setActiveTab("settings")}>
@@ -975,7 +1065,16 @@ function App() {
                     {t.firewallTitle}:{" "}
                     {firewallStatus?.status === "blocked" ? t.fwBlocked : t.fwNeedsRule}
                   </strong>
-                  <p>{firewallStatus?.summary}</p>
+                  <p>
+                    {firewallStatus
+                      ? t.fwSummaryByReason(
+                          firewallStatus.reasonCode,
+                          firewallStatus.networkCategory,
+                          firewallStatus.audioPort,
+                          firewallStatus.discoveryPort,
+                        )
+                      : t.fwCheckingSummary}
+                  </p>
                 </div>
                 <div className="alert-banner-actions">
                   <button
@@ -1018,6 +1117,12 @@ function App() {
                 <span className="chip">
                   {status.connectedPhone.sampleRate / 1000} kHz •{" "}
                   {status.connectedPhone.channels === 1 ? t.mono : t.stereo}
+                </span>
+                <span className="chip">
+                  {status.connectedPhone.codec === "opus" ? t.codecOpus : t.codecPcm16}
+                </span>
+                <span className="chip">
+                  {status.connectedPhone.transport === "tcp" ? t.transportUsb : t.transportWifi}
                 </span>
                 <span className="chip">
                   {status.connectedPhone.encrypted ? t.encrypted : t.unencrypted}
@@ -1189,6 +1294,75 @@ function App() {
               </div>
             ) : null}
           </section>
+
+          <section className="glass-card">
+            <div className="section-header-row">
+              <div>
+                <h2>{t.usbTitle}</h2>
+                <small style={{ marginTop: 4 }}>{t.usbSubtitle}</small>
+              </div>
+              <span
+                className={`chip ${
+                  usbStatus?.tunnelActive
+                    ? "chip-live"
+                    : usbStatus?.devices.length
+                      ? "chip-warn"
+                      : ""
+                }`}
+              >
+                {usbStatus?.tunnelActive
+                  ? t.usbReady
+                  : usbStatus?.devices.length
+                    ? t.usbConnected
+                    : usbStatus?.adbAvailable
+                      ? t.usbNotConnected
+                      : t.usbNoAdb}
+              </span>
+            </div>
+
+            {usbStatus?.devices.length ? (
+              <small>{t.usbDevicesDetected(usbStatus.devices.join(", "))}</small>
+            ) : null}
+            {usbStatus?.usbTetheringIps.length ? (
+              <div className="inline-warning" style={{ marginTop: 8 }}>
+                {t.usbTetheringFound(usbStatus.usbTetheringIps.join(", "))}
+              </div>
+            ) : null}
+
+            <div className="button-row" style={{ marginTop: 12 }}>
+              {usbStatus?.adbAvailable ? (
+                <button
+                  type="button"
+                  className="primary"
+                  onClick={() => void handleSetupUsbTunnel()}
+                  disabled={connectingUsb || usbStatus.devices.length === 0}
+                >
+                  {connectingUsb ? t.usbConnecting : t.usbConnectBtn}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="primary"
+                  onClick={() => void handleInstallPlatformTools()}
+                  disabled={installingAdb}
+                >
+                  {isStoreBuild
+                    ? t.usbOpenAdbLink
+                    : installingAdb
+                      ? t.usbDownloadingAdb
+                      : t.usbDownloadAdb}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => void refreshUsbStatus(parsedPort)}
+                disabled={checkingUsb}
+              >
+                {t.usbRefreshBtn}
+              </button>
+            </div>
+            <small>{t.usbHint}</small>
+          </section>
         </>
       ) : null}
 
@@ -1237,7 +1411,11 @@ function App() {
                 onClick={() => void handleInstallVbCable()}
                 disabled={installingVbCable}
               >
-                {installingVbCable ? t.installingVbCable : t.installVbCable}
+                {isStoreBuild
+                  ? t.openVbCablePage
+                  : installingVbCable
+                    ? t.installingVbCable
+                    : t.installVbCable}
               </button>
               <button type="button" onClick={() => void handleOpenSoundSettings()}>
                 {t.openSoundSettings}
@@ -1432,7 +1610,16 @@ function App() {
                 {Number.isFinite(discoveryPort) ? discoveryPort : "-"}
               </span>
             </div>
-            <p>{firewallStatus?.summary ?? t.fwCheckingSummary}</p>
+            <p>
+              {firewallStatus
+                ? t.fwSummaryByReason(
+                    firewallStatus.reasonCode,
+                    firewallStatus.networkCategory,
+                    firewallStatus.audioPort,
+                    firewallStatus.discoveryPort,
+                  )
+                : t.fwCheckingSummary}
+            </p>
             <div className="button-row" style={{ marginTop: 12 }}>
               <button
                 type="button"

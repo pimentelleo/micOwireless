@@ -59,6 +59,9 @@ class StreamTileService : TileService(), StreamForegroundService.StateListener {
             echoCancel = prefs.echoCancel,
             noiseSuppress = prefs.noiseSuppress,
             inputDeviceId = prefs.inputDeviceId,
+            codec = prefs.codec,
+            opusBitrateKbps = prefs.opusBitrateKbps,
+            transportMode = prefs.transportMode,
         )
         if (config.validateError() != null) {
             openMainActivity()

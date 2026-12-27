@@ -16,6 +16,9 @@ class StreamConfigTest {
         pairCode: String = "ABCDEF12",
         packetDurationMs: Int = 20,
         channels: Int = 1,
+        codec: String = AppPrefs.CODEC_PCM16,
+        opusBitrateKbps: Int = AppPrefs.DEFAULT_OPUS_BITRATE_KBPS,
+        transportMode: String = AppPrefs.TRANSPORT_WIFI,
     ) = StreamForegroundService.StreamConfig(
         targetIp = targetIp,
         port = port,
@@ -26,6 +29,9 @@ class StreamConfigTest {
         autoGain = true,
         echoCancel = true,
         noiseSuppress = true,
+        codec = codec,
+        opusBitrateKbps = opusBitrateKbps,
+        transportMode = transportMode,
     )
 
     @Test
@@ -88,5 +94,24 @@ class StreamConfigTest {
         }
         val midLevel = Mow2Protocol.computePcm16Level(midScale)
         assertTrue("expected midLevel in (0.1, 0.9), got $midLevel", midLevel in 0.1f..0.9f)
+    }
+
+    @Test
+    fun opusMetricsAndUsbValidation_workAsExpected() {
+        val opus20 = validConfig(
+            packetDurationMs = 20,
+            channels = 1,
+            codec = AppPrefs.CODEC_OPUS,
+            opusBitrateKbps = 64,
+        )
+        assertEquals(64.0, opus20.estimatedBitrateKbps, 0.01)
+        assertTrue(opus20.estimatedUdpBytes < StreamForegroundService.StreamConfig.MTU_SAFE_BYTES)
+
+        val usbInvalidWifiIp = validConfig(
+            targetIp = "not-an-ip",
+            transportMode = AppPrefs.TRANSPORT_USB,
+        )
+        assertNull(usbInvalidWifiIp.validateErrorCode())
+        assertEquals("127.0.0.1", usbInvalidWifiIp.effectiveTargetIp)
     }
 }

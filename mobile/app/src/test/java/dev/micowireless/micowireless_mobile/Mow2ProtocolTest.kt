@@ -119,4 +119,28 @@ class Mow2ProtocolTest {
         cipher.updateAAD(packet.copyOfRange(0, 28))
         assertArrayEquals(pcm, cipher.doFinal(packet.copyOfRange(28, packet.size)))
     }
+
+    @Test
+    fun buildAudioPacket_supportsOpusPayloadFormatAndTcpFraming() {
+        val key = Mow2Protocol.derivePairingKey("OPUS9999")
+        val opusBytes = ByteArray(120) { (it * 3).toByte() }
+        val packet = Mow2Protocol.buildAudioPacket(
+            sequence = 42,
+            sessionId = 777L,
+            sampleRate = 48_000,
+            channels = 1,
+            pcm16Payload = opusBytes,
+            secureMode = true,
+            pairingKey = key,
+            payloadFormat = Mow2Protocol.PAYLOAD_FORMAT_OPUS,
+        )
+        val header = ByteBuffer.wrap(packet, 0, 28).order(ByteOrder.LITTLE_ENDIAN)
+        assertEquals(Mow2Protocol.PAYLOAD_FORMAT_OPUS, header.getShort(26))
+
+        val framed = Mow2Protocol.wrapTcpFrame(Mow2Protocol.TCP_FRAME_AUDIO, packet)
+        val parsed = Mow2Protocol.readTcpFrame(framed.inputStream())
+        assertTrue(parsed != null)
+        assertEquals(Mow2Protocol.TCP_FRAME_AUDIO, parsed!!.first)
+        assertArrayEquals(packet, parsed.second)
+    }
 }

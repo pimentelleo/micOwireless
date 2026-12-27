@@ -8,6 +8,8 @@ mobile/local.properties
 desktop/node_modules/
 desktop/dist/
 desktop/src-tauri/target/
+desktop/msstore/staging/
+desktop/msstore/out/
 
 # OS
 Thumbs.db

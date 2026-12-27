@@ -1,5 +1,6 @@
 package dev.micowireless.micowireless_mobile
 
+import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
@@ -15,6 +16,9 @@ object Mow2Protocol {
     const val PROTOCOL_VERSION: Byte = 2
     const val PROTOCOL_FLAG_ENCRYPTED: Byte = 0x01
     const val PAYLOAD_FORMAT_PCM16: Short = 1
+    const val PAYLOAD_FORMAT_OPUS: Short = 2
+    const val TCP_FRAME_AUDIO: Byte = 0x01
+    const val TCP_FRAME_CONTROL: Byte = 0x02
     const val HEADER_LEN: Int = 28
     const val POLY1305_TAG_LEN: Int = 16
     const val NONCE_LEN: Int = 12
@@ -56,6 +60,7 @@ object Mow2Protocol {
         sessionId: Long,
         sampleRate: Int,
         channels: Int,
+        payloadFormat: Short = PAYLOAD_FORMAT_PCM16,
     ): ByteArray {
         require(payloadLength in 0..MAX_PAYLOAD_LEN) {
             "Payload too large for protocol frame: $payloadLength"
@@ -69,7 +74,7 @@ object Mow2Protocol {
         buffer.putLong(sessionId)
         buffer.putInt(sampleRate)
         buffer.putShort(channels.toShort())
-        buffer.putShort(PAYLOAD_FORMAT_PCM16)
+        buffer.putShort(payloadFormat)
         return buffer.array()
     }
 
@@ -82,6 +87,7 @@ object Mow2Protocol {
         secureMode: Boolean,
         pairingKey: SecretKeySpec? = null,
         reusableCipher: Cipher? = null,
+        payloadFormat: Short = PAYLOAD_FORMAT_PCM16,
     ): ByteArray {
         val payloadLength = if (secureMode) {
             pcm16Payload.size + POLY1305_TAG_LEN
@@ -99,6 +105,7 @@ object Mow2Protocol {
             sessionId = sessionId,
             sampleRate = sampleRate,
             channels = channels,
+            payloadFormat = payloadFormat,
         )
 
         val payload = if (secureMode) {
@@ -116,6 +123,44 @@ object Mow2Protocol {
         System.arraycopy(header, 0, packet, 0, HEADER_LEN)
         System.arraycopy(payload, 0, packet, HEADER_LEN, payload.size)
         return packet
+    }
+
+    fun wrapTcpFrame(frameType: Byte, payload: ByteArray): ByteArray {
+        require(payload.size <= MAX_PAYLOAD_LEN) {
+            "TCP frame payload too large: ${payload.size}"
+        }
+        val out = ByteArray(3 + payload.size)
+        out[0] = frameType
+        out[1] = (payload.size and 0xFF).toByte()
+        out[2] = ((payload.size ushr 8) and 0xFF).toByte()
+        System.arraycopy(payload, 0, out, 3, payload.size)
+        return out
+    }
+
+    fun readTcpFrame(input: InputStream): Pair<Byte, ByteArray>? {
+        val header = ByteArray(3)
+        if (!readFully(input, header)) {
+            return null
+        }
+        val frameType = header[0]
+        val length = (header[1].toInt() and 0xFF) or ((header[2].toInt() and 0xFF) shl 8)
+        val payload = ByteArray(length)
+        if (length > 0 && !readFully(input, payload)) {
+            return null
+        }
+        return Pair(frameType, payload)
+    }
+
+    private fun readFully(input: InputStream, target: ByteArray): Boolean {
+        var offset = 0
+        while (offset < target.size) {
+            val read = input.read(target, offset, target.size - offset)
+            if (read < 0) {
+                return false
+            }
+            offset += read
+        }
+        return true
     }
 
     fun computePcm16Level(pcmBytes: ByteArray): Float {

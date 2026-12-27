@@ -742,7 +742,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d045de693cb712d0b22c6a64be5b953f67b3ce00ab5ad3dd5d8b441886ab8e1a"
 dependencies = [
  "quote",
- "syn 2.0.118",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -2235,6 +2235,7 @@ dependencies = [
  "chacha20poly1305",
  "cpal",
  "local-ip-address",
+ "rusty-opus",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -3215,6 +3216,12 @@ name = "rustversion"
 version = "1.0.22"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b39cdef0fa800fc44525c84ccb54a029961a8215f9619753635a9c0d2538d46d"
+
+[[package]]
+name = "rusty-opus"
+version = "1.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9493e64f84637ebf0a0a3e5a5fd72de8b0235e40dec3b10ffbdcdf14a64e0bd3"
 
 [[package]]
 name = "same-file"
