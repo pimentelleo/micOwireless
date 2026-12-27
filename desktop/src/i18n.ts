@@ -1,0 +1,436 @@
+export type LanguagePref = "auto" | "en" | "pt-BR";
+export type ResolvedLanguage = "en" | "pt-BR";
+
+export function resolveLanguage(pref: LanguagePref): ResolvedLanguage {
+  if (pref === "en" || pref === "pt-BR") {
+    return pref;
+  }
+  const sys = (typeof navigator !== "undefined" ? navigator.language : "en").toLowerCase();
+  return sys.startsWith("pt") ? "pt-BR" : "en";
+}
+
+export type Translation = {
+  subtitle: string;
+  langAuto: string;
+  langPt: string;
+  langEn: string;
+  portableBadge: string;
+  checkUpdates: string;
+  checkingUpdates: string;
+  updateAvailableTitle: (version: string) => string;
+  updateAvailableBodyFallback: (version: string) => string;
+  updateAvailableMsg: (version: string) => string;
+  upToDate: string;
+  updateCheckFailed: (err: string) => string;
+  downloadingUpdate: (version: string) => string;
+  installingUpdate: string;
+  updateFailed: (err: string) => string;
+  updatingPercent: (pct: number) => string;
+  updatingGeneric: string;
+  openReleasePage: string;
+  installUpdate: string;
+  later: string;
+
+  virtualMicTitle: string;
+  virtualMicReady: string;
+  virtualMicMissing: string;
+  virtualMicDefaultWarn: string;
+  virtualMicBodyMissing: string;
+  virtualMicBodyReady: (devices: string) => string;
+  virtualMicDefaultSwitchWarn: (defaultDev: string) => string;
+  virtualMicRebootHint: string;
+  virtualMicCreditPrefix: string;
+  virtualMicCreditLink: string;
+  installVbCable: string;
+  installingVbCable: string;
+  openSoundSettings: string;
+  vbCableInstalledNotice: string;
+  vbCableInstalledDefaultWarn: string;
+
+  connectionTitle: string;
+  udpPortLabel: string;
+  discoveryPortHint: string;
+  outputDeviceLabel: string;
+  defaultSystemOutput: string;
+  refreshDevices: string;
+  speakerWarnTitle: string;
+  speakerWarnBody: string;
+  startReceiver: string;
+  stopReceiver: string;
+  mute: string;
+  unmute: string;
+  micLevelLabel: string;
+  mutedChip: string;
+  gainLabel: string;
+  resetGain: string;
+
+  behaviorTitle: string;
+  autoStartReceiverLabel: string;
+  autoStartReceiverHint: string;
+  closeToTrayLabel: string;
+  closeToTrayHint: string;
+  autostartWindowsLabel: string;
+  autostartWindowsHint: string;
+  startMinimizedLabel: string;
+  startMinimizedHint: string;
+
+  tuningTitle: string;
+  jitterStartupLabel: string;
+  jitterStartupHint: string;
+  jitterMaxPendingLabel: string;
+  jitterMaxPendingHint: string;
+  maxBufferMsLabel: string;
+  maxBufferMsHint: string;
+
+  securityTitle: string;
+  secureModeLabel: string;
+  pairCodeLabel: string;
+  regenerate: string;
+  pairCodeHint: string;
+
+  desktopIpsTitle: string;
+
+  connectedPhoneTitle: string;
+  phoneConnected: string;
+  phoneSignalLost: (secs: number) => string;
+  phoneGenericName: string;
+  mono: string;
+  stereo: string;
+  encrypted: string;
+  unencrypted: string;
+  sessionLabel: string;
+  waitingPhone: (port: string) => string;
+  waitingPhoneFirewallHint: string;
+  startToAcceptPhone: string;
+
+  firewallTitle: string;
+  fwChecking: string;
+  fwAllowed: string;
+  fwBlocked: string;
+  fwNeedsRule: string;
+  fwUnknown: string;
+  fwNetwork: string;
+  fwPorts: string;
+  fwCheckingSummary: string;
+  fwRecheck: string;
+  fwAllowAdmin: string;
+  fwWaitingUac: string;
+  fwManualSummary: string;
+  fwUpdatedNotice: (port: number, discPort: number) => string;
+
+  statusTitle: string;
+  live: string;
+  idle: string;
+  packetsIn: string;
+  discoveryPings: string;
+  packetsDropped: string;
+  samplesDropped: string;
+  decryptFailures: string;
+  parseErrors: string;
+  outputChip: string;
+  outputFormatChip: string;
+  jitterChip: string;
+  bufferChip: string;
+
+  noticeInitial: string;
+  noticeReceiverOnline: (port: number, s: number, m: number, b: number, disc: number) => string;
+  noticeReceiverStopped: string;
+  noticeDevicesRefreshed: string;
+
+  errInvalidPort: string;
+  errPairCodeLen: string;
+  errJitterStartupRange: string;
+  errJitterMaxPendingRange: string;
+  errJitterOrder: string;
+  errBufferRange: string;
+};
+
+const en: Translation = {
+  subtitle: "Encrypted wireless audio receiver with discovery + jitter-tolerant playback.",
+  langAuto: "Auto",
+  langPt: "PT-BR",
+  langEn: "EN",
+  portableBadge: "Portable",
+  checkUpdates: "Check for Updates",
+  checkingUpdates: "Checking…",
+  updateAvailableTitle: (v) => `Update Available — v${v}`,
+  updateAvailableBodyFallback: (v) => `A newer version (v${v}) is ready to install.`,
+  updateAvailableMsg: (v) => `Version v${v} is available.`,
+  upToDate: "You are already on the latest version.",
+  updateCheckFailed: (err) => `Could not check for updates: ${err}`,
+  downloadingUpdate: (v) => `Downloading v${v}…`,
+  installingUpdate: "Installing update and restarting…",
+  updateFailed: (err) => `Update failed: ${err}`,
+  updatingPercent: (p) => `Updating… ${p}%`,
+  updatingGeneric: "Updating…",
+  openReleasePage: "Open Release Page",
+  installUpdate: "Download & Install Update",
+  later: "Later",
+
+  virtualMicTitle: "Virtual Microphone (VB-CABLE)",
+  virtualMicReady: "Ready",
+  virtualMicMissing: "Recommended",
+  virtualMicDefaultWarn: "Default Output Changed",
+  virtualMicBodyMissing:
+    "No virtual audio cable was found. To use your phone as a microphone in Discord, Meet, Zoom, or OBS without speaker feedback, install VB-CABLE.",
+  virtualMicBodyReady: (devices) => `Detected virtual audio cable(s): ${devices}`,
+  virtualMicDefaultSwitchWarn: (dev) =>
+    `Windows default playback is currently set to "${dev}". If you cannot hear your PC audio, open Windows Sound Settings and switch your default output back to your speakers or headphones.`,
+  virtualMicRebootHint:
+    "Tip: After installing or updating VB-CABLE, restarting Windows is recommended so every app recognizes the new virtual microphone.",
+  virtualMicCreditPrefix: "VB-CABLE is free donationware developed by VB-Audio — ",
+  virtualMicCreditLink: "vb-cable.com",
+  installVbCable: "Install VB-CABLE (Admin)",
+  installingVbCable: "Downloading & installing…",
+  openSoundSettings: "Open Windows Sound Settings",
+  vbCableInstalledNotice:
+    "VB-CABLE setup finished. Restart Windows if the new microphone does not appear yet.",
+  vbCableInstalledDefaultWarn:
+    "VB-CABLE setup finished, and Windows switched your default playback device to it. Open Windows Sound Settings to restore your speakers/headphones.",
+
+  connectionTitle: "Connection & Live Controls",
+  udpPortLabel: "UDP Port",
+  discoveryPortHint: "Mobile discovery scans UDP",
+  outputDeviceLabel: "Output Device",
+  defaultSystemOutput: "Default system output",
+  refreshDevices: "Refresh Devices",
+  speakerWarnTitle: "Selected output is not a virtual cable",
+  speakerWarnBody:
+    "Routing phone audio directly to speakers can cause echo/feedback and will not appear as a microphone in Discord or Meet. Select a virtual cable (e.g. CABLE Input).",
+  startReceiver: "Start Receiver",
+  stopReceiver: "Stop Receiver",
+  mute: "Mute",
+  unmute: "Unmute",
+  micLevelLabel: "Input Level",
+  mutedChip: "Muted",
+  gainLabel: "Gain",
+  resetGain: "Reset 100%",
+
+  behaviorTitle: "Desktop Behavior & Preferences",
+  autoStartReceiverLabel: "Start receiver automatically when app opens",
+  autoStartReceiverHint: "Keeps your wireless mic ready immediately without clicking Start.",
+  closeToTrayLabel: "Minimize to system tray when closing window",
+  closeToTrayHint: "Prevents accidentally dropping your mic during calls. Use Tray > Quit to exit.",
+  autostartWindowsLabel: "Start with Windows",
+  autostartWindowsHint: "Launches micOwireless Desktop automatically when you sign in.",
+  startMinimizedLabel: "Start minimized to tray on Windows sign-in",
+  startMinimizedHint: "Runs silently in the background when launched via Windows autostart.",
+
+  tuningTitle: "Receiver Tuning (Experimental)",
+  jitterStartupLabel: "Jitter Startup Packets",
+  jitterStartupHint: "Lower = lower latency, higher = smoother under unstable Wi-Fi.",
+  jitterMaxPendingLabel: "Jitter Max Pending Packets",
+  jitterMaxPendingHint: "Safety window for out-of-order packets before silence insertion.",
+  maxBufferMsLabel: "Max Output Buffer (ms)",
+  maxBufferMsHint: "Higher values prevent crackling on bad networks but increase delay.",
+
+  securityTitle: "Security & Pairing",
+  secureModeLabel: "Secure mode (ChaCha20-Poly1305)",
+  pairCodeLabel: "Pair Code",
+  regenerate: "Regenerate",
+  pairCodeHint: "Saved automatically. Use this same code on the mobile app.",
+
+  desktopIpsTitle: "Desktop IPs",
+
+  connectedPhoneTitle: "Connected Phone",
+  phoneConnected: "Connected",
+  phoneSignalLost: (s) => `Signal lost (${s}s ago)`,
+  phoneGenericName: "Android phone",
+  mono: "Mono",
+  stereo: "Stereo",
+  encrypted: "Encrypted",
+  unencrypted: "Unencrypted",
+  sessionLabel: "Session",
+  waitingPhone: (port) => `Waiting for phone connection on UDP ${port}…`,
+  waitingPhoneFirewallHint: " No packets received yet — check Windows Firewall below.",
+  startToAcceptPhone: "Start receiver to accept phone connections.",
+
+  firewallTitle: "Windows Firewall & Diagnostics",
+  fwChecking: "Checking…",
+  fwAllowed: "Allowed",
+  fwBlocked: "Blocked",
+  fwNeedsRule: "Needs Rule",
+  fwUnknown: "Unknown",
+  fwNetwork: "Network",
+  fwPorts: "Ports",
+  fwCheckingSummary: "Checking Windows Firewall status for UDP audio and discovery ports…",
+  fwRecheck: "Re-check Firewall",
+  fwAllowAdmin: "Allow in Firewall (Admin)",
+  fwWaitingUac: "Waiting for UAC…",
+  fwManualSummary: "Manual PowerShell command (Admin)",
+  fwUpdatedNotice: (p, d) => `Windows Firewall rules updated for UDP ${p} and ${d}.`,
+
+  statusTitle: "Receiver Status",
+  live: "Live",
+  idle: "Idle",
+  packetsIn: "Packets In",
+  discoveryPings: "Discovery Pings",
+  packetsDropped: "Packets Dropped",
+  samplesDropped: "Samples Dropped",
+  decryptFailures: "Decrypt Failures",
+  parseErrors: "Parse Errors",
+  outputChip: "Output",
+  outputFormatChip: "Output Format",
+  jitterChip: "Jitter",
+  bufferChip: "Buffer",
+
+  noticeInitial: "Start receiver, then use Discover in the mobile app.",
+  noticeReceiverOnline: (p, s, m, b, d) =>
+    `Receiver online on UDP ${p} (jitter ${s}/${m}, buffer ${b} ms). Discovery listens on UDP ${d}.`,
+  noticeReceiverStopped: "Receiver stopped.",
+  noticeDevicesRefreshed: "Output devices refreshed.",
+
+  errInvalidPort: "UDP port must be between 1 and 65534.",
+  errPairCodeLen: "Pair code must contain at least 6 characters.",
+  errJitterStartupRange: "Jitter startup packets must be between 1 and 24.",
+  errJitterMaxPendingRange: "Jitter max pending packets must be between 4 and 256.",
+  errJitterOrder: "Jitter startup packets cannot exceed max pending packets.",
+  errBufferRange: "Max output buffer must be between 100 and 10000 ms.",
+};
+
+const ptBR: Translation = {
+  subtitle: "Receptor de áudio sem fio criptografado com descoberta em LAN e proteção contra jitter.",
+  langAuto: "Auto",
+  langPt: "PT-BR",
+  langEn: "EN",
+  portableBadge: "Portátil",
+  checkUpdates: "Buscar Atualizações",
+  checkingUpdates: "Verificando…",
+  updateAvailableTitle: (v) => `Atualização Disponível — v${v}`,
+  updateAvailableBodyFallback: (v) => `Uma nova versão (v${v}) está pronta para instalar.`,
+  updateAvailableMsg: (v) => `Versão v${v} disponível.`,
+  upToDate: "Você já está na versão mais recente.",
+  updateCheckFailed: (err) => `Não foi possível verificar atualizações: ${err}`,
+  downloadingUpdate: (v) => `Baixando v${v}…`,
+  installingUpdate: "Instalando atualização e reiniciando…",
+  updateFailed: (err) => `Falha na atualização: ${err}`,
+  updatingPercent: (p) => `Atualizando… ${p}%`,
+  updatingGeneric: "Atualizando…",
+  openReleasePage: "Abrir Página da Release",
+  installUpdate: "Baixar e Instalar",
+  later: "Depois",
+
+  virtualMicTitle: "Microfone Virtual (VB-CABLE)",
+  virtualMicReady: "Pronto",
+  virtualMicMissing: "Recomendado",
+  virtualMicDefaultWarn: "Saída Padrão Alterada",
+  virtualMicBodyMissing:
+    "Nenhum cabo de áudio virtual foi encontrado. Para usar o celular como microfone no Discord, Meet, Zoom ou OBS sem microfonia, instale o VB-CABLE.",
+  virtualMicBodyReady: (devices) => `Cabo(s) virtual(is) detectado(s): ${devices}`,
+  virtualMicDefaultSwitchWarn: (dev) =>
+    `A saída padrão do Windows está definida como "${dev}". Se o PC parecer sem som, abra as Configurações de Som e volte a saída padrão para seu fone ou alto-falante.`,
+  virtualMicRebootHint:
+    "Dica: Após instalar ou atualizar o VB-CABLE, recomenda-se reiniciar o Windows para que todos os aplicativos reconheçam o microfone virtual.",
+  virtualMicCreditPrefix: "VB-CABLE é donationware gratuito desenvolvido pela VB-Audio — ",
+  virtualMicCreditLink: "vb-cable.com",
+  installVbCable: "Instalar VB-CABLE (Admin)",
+  installingVbCable: "Baixando e instalando…",
+  openSoundSettings: "Abrir Configurações de Som",
+  vbCableInstalledNotice:
+    "Instalação do VB-CABLE concluída. Reinicie o Windows se o novo microfone ainda não aparecer.",
+  vbCableInstalledDefaultWarn:
+    "VB-CABLE instalado, mas o Windows trocou sua saída padrão para ele. Abra as Configurações de Som para restaurar seu fone/alto-falante.",
+
+  connectionTitle: "Conexão e Controles ao Vivo",
+  udpPortLabel: "Porta UDP",
+  discoveryPortHint: "A descoberta no celular usa UDP",
+  outputDeviceLabel: "Dispositivo de Saída",
+  defaultSystemOutput: "Saída padrão do sistema",
+  refreshDevices: "Atualizar",
+  speakerWarnTitle: "A saída selecionada não é um cabo virtual",
+  speakerWarnBody:
+    "Enviar o áudio direto para alto-falantes pode gerar microfonia e não aparecerá como microfone no Discord ou Meet. Escolha um cabo virtual (ex.: CABLE Input).",
+  startReceiver: "Iniciar Receptor",
+  stopReceiver: "Parar Receptor",
+  mute: "Silenciar",
+  unmute: "Ativar Som",
+  micLevelLabel: "Nível de Entrada",
+  mutedChip: "Silenciado",
+  gainLabel: "Ganho",
+  resetGain: "Resetar 100%",
+
+  behaviorTitle: "Comportamento e Preferências",
+  autoStartReceiverLabel: "Iniciar receptor automaticamente ao abrir o app",
+  autoStartReceiverHint: "Deixa seu microfone sem fio pronto na hora, sem clicar em Iniciar.",
+  closeToTrayLabel: "Minimizar para a bandeja ao fechar a janela",
+  closeToTrayHint: "Evita derrubar o microfone em chamadas. Use Bandeja > Sair para encerrar.",
+  autostartWindowsLabel: "Iniciar com o Windows",
+  autostartWindowsHint: "Abre o micOwireless Desktop automaticamente ao fazer login.",
+  startMinimizedLabel: "Iniciar minimizado na bandeja",
+  startMinimizedHint: "Inicia discretamente em segundo plano quando aberto pelo Windows.",
+
+  tuningTitle: "Ajustes do Receptor (Experimental)",
+  jitterStartupLabel: "Pacotes Iniciais de Jitter",
+  jitterStartupHint: "Menor = menor latência; maior = mais estável em Wi-Fi instável.",
+  jitterMaxPendingLabel: "Máximo de Pacotes Pendentes",
+  jitterMaxPendingHint: "Janela de segurança para pacotes fora de ordem antes de inserir silêncio.",
+  maxBufferMsLabel: "Buffer Máximo de Saída (ms)",
+  maxBufferMsHint: "Valores maiores evitam estalos em redes ruins, mas aumentam o atraso.",
+
+  securityTitle: "Segurança e Pareamento",
+  secureModeLabel: "Modo seguro (ChaCha20-Poly1305)",
+  pairCodeLabel: "Código de Pareamento",
+  regenerate: "Gerar Novo",
+  pairCodeHint: "Salvo automaticamente. Use este mesmo código no aplicativo Android.",
+
+  desktopIpsTitle: "IPs deste PC",
+
+  connectedPhoneTitle: "Celular Conectado",
+  phoneConnected: "Conectado",
+  phoneSignalLost: (s) => `Sinal perdido (há ${s}s)`,
+  phoneGenericName: "Celular Android",
+  mono: "Mono",
+  stereo: "Estéreo",
+  encrypted: "Criptografado",
+  unencrypted: "Sem criptografia",
+  sessionLabel: "Sessão",
+  waitingPhone: (port) => `Aguardando conexão do celular em UDP ${port}…`,
+  waitingPhoneFirewallHint: " Nenhum pacote recebido ainda — confira o Firewall do Windows abaixo.",
+  startToAcceptPhone: "Inicie o receptor para aceitar conexões do celular.",
+
+  firewallTitle: "Firewall do Windows e Diagnóstico",
+  fwChecking: "Verificando…",
+  fwAllowed: "Liberado",
+  fwBlocked: "Bloqueado",
+  fwNeedsRule: "Falta Regra",
+  fwUnknown: "Desconhecido",
+  fwNetwork: "Rede",
+  fwPorts: "Portas",
+  fwCheckingSummary: "Verificando regras do Firewall do Windows para as portas UDP…",
+  fwRecheck: "Reverificar Firewall",
+  fwAllowAdmin: "Liberar no Firewall (Admin)",
+  fwWaitingUac: "Aguardando UAC…",
+  fwManualSummary: "Comando PowerShell manual (Admin)",
+  fwUpdatedNotice: (p, d) => `Regras do Firewall do Windows atualizadas para UDP ${p} e ${d}.`,
+
+  statusTitle: "Status do Receptor",
+  live: "Ao vivo",
+  idle: "Parado",
+  packetsIn: "Pacotes Recebidos",
+  discoveryPings: "Pings de Descoberta",
+  packetsDropped: "Pacotes Descartados",
+  samplesDropped: "Amostras Descartadas",
+  decryptFailures: "Falhas de Descriptografia",
+  parseErrors: "Erros de Pacote",
+  outputChip: "Saída",
+  outputFormatChip: "Formato de Saída",
+  jitterChip: "Jitter",
+  bufferChip: "Buffer",
+
+  noticeInitial: "Inicie o receptor e depois toque em Descobrir no app do celular.",
+  noticeReceiverOnline: (p, s, m, b, d) =>
+    `Receptor online em UDP ${p} (jitter ${s}/${m}, buffer ${b} ms). Descoberta em UDP ${d}.`,
+  noticeReceiverStopped: "Receptor parado.",
+  noticeDevicesRefreshed: "Lista de dispositivos de saída atualizada.",
+
+  errInvalidPort: "A porta UDP deve estar entre 1 e 65534.",
+  errPairCodeLen: "O código de pareamento deve ter pelo menos 6 caracteres.",
+  errJitterStartupRange: "Pacotes iniciais de jitter devem estar entre 1 e 24.",
+  errJitterMaxPendingRange: "Máximo de pacotes pendentes deve estar entre 4 e 256.",
+  errJitterOrder: "Pacotes iniciais de jitter não podem exceder o máximo pendente.",
+  errBufferRange: "O buffer máximo de saída deve estar entre 100 e 10000 ms.",
+};
+
+export function getTranslations(pref: LanguagePref): Translation {
+  return resolveLanguage(pref) === "pt-BR" ? ptBR : en;
+}

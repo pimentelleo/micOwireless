@@ -7,6 +7,8 @@ import java.security.SecureRandom
 import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
+import kotlin.math.abs
+import kotlin.math.sqrt
 
 object Mow2Protocol {
     val PROTOCOL_MAGIC: ByteArray = byteArrayOf(0x4D, 0x4F, 0x57, 0x32) // "MOW2"
@@ -114,5 +116,24 @@ object Mow2Protocol {
         System.arraycopy(header, 0, packet, 0, HEADER_LEN)
         System.arraycopy(payload, 0, packet, HEADER_LEN, payload.size)
         return packet
+    }
+
+    fun computePcm16Level(pcmBytes: ByteArray): Float {
+        val sampleCount = pcmBytes.size / 2
+        if (sampleCount <= 0) return 0f
+        var sumSq = 0.0
+        var peak = 0f
+        var i = 0
+        while (i + 1 < pcmBytes.size) {
+            val lo = pcmBytes[i].toInt() and 0xFF
+            val hi = pcmBytes[i + 1].toInt() shl 8
+            val sample = (hi or lo).toShort().toFloat() / 32767f
+            val absSample = abs(sample)
+            if (absSample > peak) peak = absSample
+            sumSq += (sample * sample).toDouble()
+            i += 2
+        }
+        val rms = sqrt(sumSq / sampleCount).toFloat()
+        return maxOf(rms * 1.8f, peak * 0.85f).coerceIn(0f, 1f)
     }
 }

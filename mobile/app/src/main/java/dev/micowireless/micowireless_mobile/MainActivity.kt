@@ -28,7 +28,9 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.content.ContextCompat
+import androidx.core.os.LocaleListCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.widget.NestedScrollView
@@ -37,8 +39,8 @@ import com.google.android.material.chip.Chip
 import com.google.android.material.chip.ChipGroup
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.textfield.TextInputEditText
-import java.util.Locale
 import java.util.concurrent.Executors
+import kotlin.math.roundToInt
 
 class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener {
 
@@ -47,6 +49,7 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private lateinit var mainScroll: NestedScrollView
+    private lateinit var chipGroupLanguage: ChipGroup
     private lateinit var btnDiscover: MaterialButton
     private lateinit var progressDiscover: ProgressBar
     private lateinit var etTargetIp: TextInputEditText
@@ -63,6 +66,9 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
     private lateinit var dropdownMicInput: AutoCompleteTextView
     private lateinit var btnRefreshMics: MaterialButton
     private lateinit var btnToggleStream: MaterialButton
+    private lateinit var btnToggleMute: MaterialButton
+    private lateinit var tvMicLevelValue: TextView
+    private lateinit var progressMicLevel: ProgressBar
     private lateinit var chipLiveState: Chip
     private lateinit var chipPacketsSent: Chip
     private lateinit var chipStreamFormat: Chip
@@ -117,7 +123,7 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
         val config = pendingStartConfig
         pendingStartConfig = null
         if (!granted) {
-            showError("Microphone permission is required.")
+            showError(getString(R.string.err_mic_permission))
             return@registerForActivityResult
         }
         if (config != null) {
@@ -190,6 +196,7 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
 
     private fun bindViews() {
         mainScroll = findViewById(R.id.mainScroll)
+        chipGroupLanguage = findViewById(R.id.chipGroupLanguage)
         btnDiscover = findViewById(R.id.btnDiscover)
         progressDiscover = findViewById(R.id.progressDiscover)
         etTargetIp = findViewById(R.id.etTargetIp)
@@ -206,6 +213,9 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
         dropdownMicInput = findViewById(R.id.dropdownMicInput)
         btnRefreshMics = findViewById(R.id.btnRefreshMics)
         btnToggleStream = findViewById(R.id.btnToggleStream)
+        btnToggleMute = findViewById(R.id.btnToggleMute)
+        tvMicLevelValue = findViewById(R.id.tvMicLevelValue)
+        progressMicLevel = findViewById(R.id.progressMicLevel)
         chipLiveState = findViewById(R.id.chipLiveState)
         chipPacketsSent = findViewById(R.id.chipPacketsSent)
         chipStreamFormat = findViewById(R.id.chipStreamFormat)
@@ -250,6 +260,7 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
 
     private fun hydrateFromPrefs() {
         hydrating = true
+        syncLanguageChips()
         etTargetIp.setText(prefs.targetIp)
         etPort.setText(prefs.port.toString())
         swSecureMode.isChecked = prefs.secureMode
@@ -264,7 +275,37 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
         updateTuningPreview()
     }
 
+    private fun syncLanguageChips() {
+        val tags = AppCompatDelegate.getApplicationLocales().toLanguageTags()
+        val targetId = when {
+            tags.startsWith("pt", ignoreCase = true) -> R.id.chipLangPtBr
+            tags.startsWith("en", ignoreCase = true) -> R.id.chipLangEn
+            else -> R.id.chipLangAuto
+        }
+        if (chipGroupLanguage.checkedChipId != targetId) {
+            chipGroupLanguage.check(targetId)
+        }
+    }
+
     private fun setupListeners() {
+        chipGroupLanguage.setOnCheckedStateChangeListener { _, _ ->
+            if (hydrating) return@setOnCheckedStateChangeListener
+            val newTags = when (chipGroupLanguage.checkedChipId) {
+                R.id.chipLangPtBr -> "pt-BR"
+                R.id.chipLangEn -> "en"
+                else -> ""
+            }
+            val currentTags = AppCompatDelegate.getApplicationLocales().toLanguageTags()
+            if (!currentTags.equals(newTags, ignoreCase = true)) {
+                val locales = if (newTags.isEmpty()) {
+                    LocaleListCompat.getEmptyLocaleList()
+                } else {
+                    LocaleListCompat.forLanguageTags(newTags)
+                }
+                AppCompatDelegate.setApplicationLocales(locales)
+            }
+        }
+
         btnDiscover.setOnClickListener { discoverDesktops() }
         btnRefreshMics.setOnClickListener {
             maybeRequestBluetoothPermission()
@@ -310,6 +351,10 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
             } else {
                 startStreaming()
             }
+        }
+
+        btnToggleMute.setOnClickListener {
+            StreamForegroundService.toggleMute(this)
         }
 
         btnBatteryOptimization.setOnClickListener {
@@ -405,7 +450,10 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
     }
 
     private fun refreshMicrophoneList() {
-        val options = AudioInputManager.listMicrophones(this)
+        val options = AudioInputManager.listMicrophones(
+            context = this,
+            defaultLabel = getString(R.string.label_default_mic),
+        )
         micOptions = options
         val adapter = ArrayAdapter(
             this,
@@ -426,7 +474,7 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
         val manufacturer = Build.MANUFACTURER.orEmpty().trim()
         val model = Build.MODEL.orEmpty().trim()
         return when {
-            model.isEmpty() -> manufacturer.ifEmpty { "Android phone" }
+            model.isEmpty() -> manufacturer.ifEmpty { getString(R.string.generic_android_phone) }
             manufacturer.isEmpty() || model.startsWith(manufacturer, ignoreCase = true) -> model
             else -> "${manufacturer.replaceFirstChar { it.uppercaseChar() }} $model"
         }
@@ -439,9 +487,9 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
             val message = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
                 error is ForegroundServiceStartNotAllowedException
             ) {
-                "Android blocked background microphone service start. Open the app and try again."
+                getString(R.string.err_fgs_blocked)
             } else {
-                "Could not start streaming: ${error.message ?: "unknown error"}"
+                getString(R.string.err_start_failed_fmt, error.message ?: getString(R.string.err_unknown))
             }
             showError(message)
         }
@@ -451,7 +499,7 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
         if (discovering) return
         val port = etPort.text?.toString()?.trim()?.toIntOrNull()
         if (port == null || port !in 1..65534) {
-            showError("Use a valid port between 1 and 65534.")
+            showError(getString(R.string.err_invalid_port_range))
             return
         }
 
@@ -476,10 +524,10 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
                     tvStatusMessage.text = if (desktops.isEmpty()) {
                         getString(R.string.status_no_desktop)
                     } else {
-                        "Found ${desktops.size} desktop(s). Tap one to auto-fill."
+                        getString(R.string.status_found_desktops_fmt, desktops.size)
                     }
                 }.onFailure { err ->
-                    showError("Desktop discovery failed: ${err.message ?: err}")
+                    showError(getString(R.string.err_discovery_failed_fmt, err.message ?: err.toString()))
                 }
             }
         }
@@ -516,6 +564,7 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
     private fun applyStatus(status: StreamForegroundService.StreamStatus) {
         currentStatus = status
         val streaming = status.isStreaming
+        val muted = status.isMuted
         val cfg = status.config
 
         if (streaming && cfg != null) {
@@ -531,7 +580,6 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
             hydrating = false
         }
 
-        // Toggle inputs while live
         val editable = !streaming
         btnDiscover.isEnabled = editable && !discovering
         tilMicInput.isEnabled = editable
@@ -548,6 +596,32 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
         swEchoCancel.isEnabled = editable
         swNoiseSuppress.isEnabled = editable
 
+        btnToggleMute.isEnabled = streaming
+        if (streaming && muted) {
+            btnToggleMute.text = getString(R.string.action_unmute)
+            btnToggleMute.backgroundTintList =
+                ColorStateList.valueOf(ContextCompat.getColor(this, R.color.stop_bg))
+            btnToggleMute.setTextColor(ContextCompat.getColor(this, R.color.stop_fg))
+        } else {
+            btnToggleMute.text = getString(R.string.action_mute)
+            btnToggleMute.backgroundTintList =
+                ColorStateList.valueOf(ContextCompat.getColor(this, R.color.chip_neutral_bg))
+            btnToggleMute.setTextColor(ContextCompat.getColor(this, R.color.text_primary))
+        }
+
+        val levelMilli = if (streaming && !muted) {
+            (status.audioLevel * 1000f).roundToInt().coerceIn(0, 1000)
+        } else {
+            0
+        }
+        progressMicLevel.progress = levelMilli
+        progressMicLevel.alpha = if (muted) 0.45f else 1f
+        tvMicLevelValue.text = if (streaming && muted) {
+            getString(R.string.chip_muted)
+        } else {
+            "${levelMilli / 10}%"
+        }
+
         if (streaming) {
             btnToggleStream.text = getString(R.string.action_stop_streaming)
             btnToggleStream.setIconResource(android.R.drawable.ic_media_pause)
@@ -557,23 +631,36 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
             btnToggleStream.iconTint =
                 ColorStateList.valueOf(ContextCompat.getColor(this, R.color.stop_fg))
 
-            chipLiveState.text = getString(R.string.chip_live)
-            chipLiveState.chipBackgroundColor =
-                ColorStateList.valueOf(ContextCompat.getColor(this, R.color.live_chip_bg))
-            chipLiveState.setTextColor(ContextCompat.getColor(this, R.color.live_chip_fg))
+            if (muted) {
+                chipLiveState.text = getString(R.string.chip_muted)
+                chipLiveState.chipBackgroundColor =
+                    ColorStateList.valueOf(ContextCompat.getColor(this, R.color.chip_warn_bg))
+                chipLiveState.setTextColor(ContextCompat.getColor(this, R.color.chip_warn_fg))
+            } else {
+                chipLiveState.text = getString(R.string.chip_live)
+                chipLiveState.chipBackgroundColor =
+                    ColorStateList.valueOf(ContextCompat.getColor(this, R.color.live_chip_bg))
+                chipLiveState.setTextColor(ContextCompat.getColor(this, R.color.live_chip_fg))
+            }
 
-            val channelLabel = if ((cfg?.channels ?: selectedChannels()) == 1) "mono" else "stereo"
+            val channelLabel = getString(
+                if ((cfg?.channels ?: selectedChannels()) == 1) R.string.label_mono else R.string.label_stereo,
+            )
             val ms = cfg?.packetDurationMs ?: selectedDurationMs()
             val ip = cfg?.targetIp ?: etTargetIp.text?.toString().orEmpty()
             val port = cfg?.port ?: prefs.port
-            tvStatusMessage.text = "Streaming to $ip:$port • ${ms}ms packets • $channelLabel"
+            tvStatusMessage.text = if (muted) {
+                getString(R.string.status_streaming_muted_fmt, ip, port, ms, channelLabel)
+            } else {
+                getString(R.string.status_streaming_fmt, ip, port, ms, channelLabel)
+            }
 
             tvSessionId.visibility = if (status.sessionId != 0L) View.VISIBLE else View.GONE
-            tvSessionId.text = "Session ID: ${status.sessionId}"
+            tvSessionId.text = getString(R.string.session_id_fmt, status.sessionId)
 
             if (!status.activeInputName.isNullOrBlank()) {
                 chipActiveMic.visibility = View.VISIBLE
-                chipActiveMic.text = "Mic: ${status.activeInputName}"
+                chipActiveMic.text = getString(R.string.chip_active_mic_fmt, status.activeInputName)
             } else {
                 chipActiveMic.visibility = View.GONE
             }
@@ -599,10 +686,10 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
             tvSessionId.visibility = View.GONE
             chipActiveMic.visibility = View.GONE
             mainHandler.removeCallbacks(uptimeRunnable)
-            chipUptime.text = "Uptime: 0s"
+            chipUptime.text = getString(R.string.chip_uptime_fmt, 0L)
         }
 
-        chipPacketsSent.text = "Packets: ${status.packetsSent}"
+        chipPacketsSent.text = getString(R.string.chip_packets_fmt, status.packetsSent)
         updateEncryptionChip(swSecureMode.isChecked)
         updateSecurityHint()
         updateTuningPreview()
@@ -621,11 +708,13 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
         } else {
             0L
         }
-        chipUptime.text = "Uptime: ${seconds}s"
+        chipUptime.text = getString(R.string.chip_uptime_fmt, seconds)
     }
 
     private fun updateEncryptionChip(secure: Boolean) {
-        chipEncryption.text = if (secure) "Encrypted" else "Unencrypted"
+        chipEncryption.text = getString(
+            if (secure) R.string.chip_encrypted else R.string.chip_unencrypted,
+        )
         val bgRes = if (secure) R.color.chip_secure_bg else R.color.chip_warn_bg
         val fgRes = if (secure) R.color.chip_secure_fg else R.color.chip_warn_fg
         chipEncryption.chipBackgroundColor = ColorStateList.valueOf(ContextCompat.getColor(this, bgRes))
@@ -633,11 +722,9 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
     }
 
     private fun updateSecurityHint() {
-        tvSecurityHint.text = if (swSecureMode.isChecked) {
-            getString(R.string.hint_secure_on)
-        } else {
-            getString(R.string.hint_secure_off)
-        }
+        tvSecurityHint.text = getString(
+            if (swSecureMode.isChecked) R.string.hint_secure_on else R.string.hint_secure_off,
+        )
     }
 
     private fun updateTuningPreview() {
@@ -654,22 +741,27 @@ class MainActivity : AppCompatActivity(), StreamForegroundService.StateListener 
             echoCancel = swEchoCancel.isChecked,
             noiseSuppress = swNoiseSuppress.isChecked,
         )
-        val channelLabel = if (channels == 1) "Mono" else "Stereo"
-        chipStreamFormat.text = "${ms}ms • $channelLabel"
-        chipPacketsPerSec.text = String.format(Locale.US, "Packets/s: %.1f", config.packetsPerSecond)
-        chipBitrate.text = String.format(Locale.US, "Bitrate: %.0f kbps", config.estimatedBitrateKbps)
-        chipPayloadSize.text = "Payload: ${config.packetBytes} B"
+        val channelLabel = getString(
+            if (channels == 1) R.string.label_mono else R.string.label_stereo,
+        )
+        chipStreamFormat.text = getString(R.string.chip_stream_format_fmt, ms, channelLabel)
+        chipPacketsPerSec.text = getString(R.string.chip_packets_per_sec_fmt, config.packetsPerSecond)
+        chipBitrate.text = getString(R.string.chip_bitrate_fmt, config.estimatedBitrateKbps)
+        chipPayloadSize.text = getString(R.string.chip_payload_size_fmt, config.packetBytes)
 
         if (config.estimatedUdpBytes > StreamForegroundService.StreamConfig.MTU_SAFE_BYTES) {
             tvMtuWarning.visibility = View.VISIBLE
-            tvMtuWarning.text =
-                "Packet size (${config.estimatedUdpBytes} B incl. headers) exceeds typical Wi-Fi MTU (1400 B) and may fragment. 10–20 ms mono is recommended."
+            tvMtuWarning.text = getString(R.string.mtu_warning_fmt, config.estimatedUdpBytes)
         } else {
             tvMtuWarning.visibility = View.GONE
         }
 
-        tvProtocolSummary.text =
-            "Protocol ${DesktopDiscovery.PROTOCOL_NAME} • PCM 16-bit • ${StreamForegroundService.StreamConfig.SAMPLE_RATE} Hz • $channelLabel • UDP + jitter-safe receiver"
+        tvProtocolSummary.text = getString(
+            R.string.protocol_summary_fmt,
+            DesktopDiscovery.PROTOCOL_NAME,
+            StreamForegroundService.StreamConfig.SAMPLE_RATE,
+            channelLabel,
+        )
     }
 
     private fun refreshBatteryOptimizationButton() {

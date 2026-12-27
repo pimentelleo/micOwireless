@@ -43,11 +43,14 @@ object AudioInputManager {
     fun isBluetoothInputType(type: Int): Boolean =
         type == TYPE_BLUETOOTH_SCO || type == TYPE_BLE_HEADSET
 
-    fun listMicrophones(context: Context): List<MicOption> {
+    fun listMicrophones(
+        context: Context,
+        defaultLabel: String = "System default microphone",
+    ): List<MicOption> {
         val options = mutableListOf(
             MicOption(
                 id = AUTO_DEVICE_ID,
-                label = "System default microphone",
+                label = defaultLabel,
                 type = AUTO_DEVICE_ID,
                 isBluetooth = false,
             ),

@@ -65,4 +65,28 @@ class StreamConfigTest {
         assertTrue(StreamForegroundService.StreamConfig.isValidIpv4("127.0.0.1"))
         assertFalse(StreamForegroundService.StreamConfig.isValidIpv4("127.0.0"))
     }
+
+    @Test
+    fun computePcm16Level_handlesSilenceMidAndFullScale() {
+        val silence = ByteArray(960)
+        assertEquals(0f, Mow2Protocol.computePcm16Level(silence), 0.0001f)
+        assertEquals(0f, Mow2Protocol.computePcm16Level(ByteArray(0)), 0.0001f)
+
+        val fullScale = ByteArray(200)
+        for (i in 0 until 100) {
+            val v: Short = if (i % 2 == 0) 32767 else -32767
+            fullScale[i * 2] = (v.toInt() and 0xFF).toByte()
+            fullScale[i * 2 + 1] = ((v.toInt() shr 8) and 0xFF).toByte()
+        }
+        assertTrue(Mow2Protocol.computePcm16Level(fullScale) >= 0.99f)
+
+        val midScale = ByteArray(200)
+        for (i in 0 until 100) {
+            val v: Short = if (i % 2 == 0) 8000 else -8000
+            midScale[i * 2] = (v.toInt() and 0xFF).toByte()
+            midScale[i * 2 + 1] = ((v.toInt() shr 8) and 0xFF).toByte()
+        }
+        val midLevel = Mow2Protocol.computePcm16Level(midScale)
+        assertTrue("expected midLevel in (0.1, 0.9), got $midLevel", midLevel in 0.1f..0.9f)
+    }
 }

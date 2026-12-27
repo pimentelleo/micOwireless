@@ -25,6 +25,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.os.Process
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -34,6 +35,7 @@ import java.net.InetAddress
 import java.security.SecureRandom
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import javax.crypto.Cipher
 
@@ -108,6 +110,8 @@ class StreamForegroundService : Service() {
 
     data class StreamStatus(
         val isStreaming: Boolean,
+        val isMuted: Boolean,
+        val audioLevel: Float,
         val packetsSent: Long,
         val sessionId: Long,
         val startedAtMs: Long,
@@ -131,9 +135,24 @@ class StreamForegroundService : Service() {
                 return START_NOT_STICKY
             }
 
+            ACTION_TOGGLE_MUTE -> {
+                val nextMuted = !isMuted.get()
+                isMuted.set(nextMuted)
+                if (nextMuted) {
+                    audioLevelMilli.set(0)
+                }
+                val cfg = activeConfig
+                if (isStreaming.get() && cfg != null) {
+                    val manager = getSystemService(NotificationManager::class.java)
+                    manager?.notify(NOTIFICATION_ID, buildNotification(cfg))
+                }
+                notifyStateChanged()
+                return if (isStreaming.get()) START_STICKY else START_NOT_STICKY
+            }
+
             ACTION_START_STREAM -> {
                 val config = readConfigFromIntent(intent)
-                val error = config?.validateError() ?: "Invalid streaming configuration."
+                val error = config?.validateError() ?: getString(R.string.err_invalid_config)
                 if (config == null || config.validateError() != null) {
                     lastError = error
                     clearPersistedState(this)
@@ -168,7 +187,7 @@ class StreamForegroundService : Service() {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
             PackageManager.PERMISSION_GRANTED
         ) {
-            lastError = "Microphone permission is required."
+            lastError = getString(R.string.err_mic_permission)
             clearPersistedState(this)
             notifyStateChanged()
             stopSelf(startId)
@@ -181,6 +200,8 @@ class StreamForegroundService : Service() {
         activeInputName = null
         currentConfig = config
         packetsSent.set(0L)
+        isMuted.set(false)
+        audioLevelMilli.set(0)
         sessionId = generatePositiveSessionId()
         startedAtMs = System.currentTimeMillis()
         isStreaming.set(true)
@@ -204,7 +225,7 @@ class StreamForegroundService : Service() {
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
-        lastError = "Android stopped the microphone service due to a system timeout."
+        lastError = getString(R.string.err_service_timeout)
         stopStreamingAndSelf(clearPrefs = true, stopId = startId)
     }
 
@@ -212,6 +233,8 @@ class StreamForegroundService : Service() {
         stopWorker()
         releaseWakeLock()
         releaseWifiLock()
+        audioLevelMilli.set(0)
+        isMuted.set(false)
         if (isStreaming.getAndSet(false)) {
             sessionId = 0L
             startedAtMs = 0L
@@ -394,6 +417,7 @@ class StreamForegroundService : Service() {
 
             val pcmBuffer = ByteArray(config.packetBytes)
             var sequence = 0
+            var lastNotifyMs = 0L
 
             while (workerRunning.get() && !Thread.currentThread().isInterrupted) {
                 var offset = 0
@@ -415,6 +439,14 @@ class StreamForegroundService : Service() {
                     break
                 }
 
+                if (isMuted.get()) {
+                    pcmBuffer.fill(0)
+                    audioLevelMilli.set(0)
+                } else {
+                    val level = Mow2Protocol.computePcm16Level(pcmBuffer)
+                    audioLevelMilli.set((level * 1000f).toInt().coerceIn(0, 1000))
+                }
+
                 val packet = Mow2Protocol.buildAudioPacket(
                     sequence = sequence,
                     sessionId = streamSessionId,
@@ -428,8 +460,10 @@ class StreamForegroundService : Service() {
                 sequence += 1
 
                 socket.send(DatagramPacket(packet, packet.size, targetAddress, config.port))
-                val sentCount = packetsSent.incrementAndGet()
-                if (sentCount % 20L == 0L) {
+                packetsSent.incrementAndGet()
+                val nowMs = SystemClock.elapsedRealtime()
+                if (nowMs - lastNotifyMs >= 100L) {
+                    lastNotifyMs = nowMs
                     notifyStateChanged()
                 }
             }
@@ -481,6 +515,8 @@ class StreamForegroundService : Service() {
         releaseWakeLock()
         releaseWifiLock()
         isStreaming.set(false)
+        isMuted.set(false)
+        audioLevelMilli.set(0)
         sessionId = 0L
         startedAtMs = 0L
         activeInputName = null
@@ -511,14 +547,41 @@ class StreamForegroundService : Service() {
         val stopPendingIntent =
             PendingIntent.getService(this, 1, stopIntent, pendingIntentFlags)
 
-        val securityLabel = if (config.secureMode) "Encrypted" else "Unencrypted"
-        val channelLabel = if (config.channels == 1) "Mono" else "Stereo"
+        val muteIntent =
+            Intent(this, StreamForegroundService::class.java).apply {
+                action = ACTION_TOGGLE_MUTE
+            }
+        val mutePendingIntent =
+            PendingIntent.getService(this, 2, muteIntent, pendingIntentFlags)
+
+        val mutedNow = isMuted.get()
+        val securityLabel = getString(
+            if (config.secureMode) R.string.chip_encrypted else R.string.chip_unencrypted,
+        )
+        val channelLabel = getString(
+            if (config.channels == 1) R.string.label_mono else R.string.label_stereo,
+        )
+        val title = getString(
+            if (mutedNow) R.string.notif_title_muted else R.string.notif_title_streaming,
+        )
+        val muteActionLabel = getString(
+            if (mutedNow) R.string.notif_action_unmute else R.string.notif_action_mute,
+        )
 
         return NotificationCompat
             .Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_mic)
-            .setContentTitle("micOwireless streaming")
-            .setContentText("${config.targetIp}:${config.port} • $securityLabel • ${config.packetDurationMs}ms $channelLabel")
+            .setContentTitle(title)
+            .setContentText(
+                getString(
+                    R.string.notif_content_fmt,
+                    config.targetIp,
+                    config.port,
+                    securityLabel,
+                    config.packetDurationMs,
+                    channelLabel,
+                ),
+            )
             .setContentIntent(pendingIntent)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
@@ -527,7 +590,8 @@ class StreamForegroundService : Service() {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
-            .addAction(0, "Stop", stopPendingIntent)
+            .addAction(0, muteActionLabel, mutePendingIntent)
+            .addAction(0, getString(R.string.notif_action_stop), stopPendingIntent)
             .build()
     }
 
@@ -539,11 +603,11 @@ class StreamForegroundService : Service() {
         val channel =
             NotificationChannel(
                 CHANNEL_ID,
-                "micOwireless background streaming",
+                getString(R.string.notif_channel_name),
                 NotificationManager.IMPORTANCE_LOW,
             ).apply {
                 setShowBadge(false)
-                description = "Keeps audio capture active while streaming in background."
+                description = getString(R.string.notif_channel_desc)
             }
         manager.createNotificationChannel(channel)
     }
@@ -597,6 +661,7 @@ class StreamForegroundService : Service() {
 
         const val ACTION_START_STREAM = "dev.micowireless.micowireless_mobile.ACTION_START_STREAM"
         const val ACTION_STOP_STREAM = "dev.micowireless.micowireless_mobile.ACTION_STOP_STREAM"
+        const val ACTION_TOGGLE_MUTE = "dev.micowireless.micowireless_mobile.ACTION_TOGGLE_MUTE"
 
         private const val EXTRA_TARGET_IP = "targetIp"
         private const val EXTRA_PORT = "port"
@@ -615,6 +680,8 @@ class StreamForegroundService : Service() {
         private val listeners = CopyOnWriteArraySet<StateListener>()
 
         private val isStreaming = AtomicBoolean(false)
+        private val isMuted = AtomicBoolean(false)
+        private val audioLevelMilli = AtomicInteger(0)
         private val packetsSent = AtomicLong(0L)
 
         @Volatile
@@ -640,15 +707,31 @@ class StreamForegroundService : Service() {
             listeners.remove(listener)
         }
 
-        fun currentStatus(): StreamStatus = StreamStatus(
-            isStreaming = isStreaming.get(),
-            packetsSent = packetsSent.get(),
-            sessionId = sessionId,
-            startedAtMs = startedAtMs,
-            config = currentConfig,
-            activeInputName = activeInputName,
-            lastError = lastError,
-        )
+        fun currentStatus(): StreamStatus {
+            val streaming = isStreaming.get()
+            val muted = isMuted.get()
+            val level = if (streaming && !muted) audioLevelMilli.get() / 1000f else 0f
+            return StreamStatus(
+                isStreaming = streaming,
+                isMuted = muted,
+                audioLevel = level,
+                packetsSent = packetsSent.get(),
+                sessionId = sessionId,
+                startedAtMs = startedAtMs,
+                config = currentConfig,
+                activeInputName = activeInputName,
+                lastError = lastError,
+            )
+        }
+
+        fun toggleMute(context: Context) {
+            if (isStreaming.get()) {
+                val intent = Intent(context, StreamForegroundService::class.java).apply {
+                    action = ACTION_TOGGLE_MUTE
+                }
+                context.startService(intent)
+            }
+        }
 
         private fun generatePositiveSessionId(): Long {
             val value = secureRandom.nextLong() and Long.MAX_VALUE
