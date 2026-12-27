@@ -1,16 +1,12 @@
 package dev.micowireless.micowireless_mobile
 
-import android.Manifest
-import android.app.ForegroundServiceStartNotAllowedException
 import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
-import androidx.core.content.ContextCompat
 
 class StreamTileService : TileService(), StreamForegroundService.StateListener {
 
@@ -38,66 +34,21 @@ class StreamTileService : TileService(), StreamForegroundService.StateListener {
             return
         }
 
-        val hasMicPermission = ContextCompat.checkSelfPermission(
-            this,
-            Manifest.permission.RECORD_AUDIO,
-        ) == PackageManager.PERMISSION_GRANTED
-        if (!hasMicPermission) {
-            openMainActivity()
-            return
-        }
-
-        val prefs = AppPrefs(this)
-        val hasPaired = prefs.pairedComputers.isNotEmpty()
-        if (!hasPaired && !prefs.manualModeEnabled) {
-            openMainActivity()
-            return
-        }
-
-        try {
-            if (!hasPaired && prefs.manualModeEnabled) {
-                val config = StreamForegroundService.StreamConfig(
-                    targetIp = prefs.targetIp,
-                    port = prefs.port,
-                    secureMode = prefs.secureMode,
-                    pairCode = prefs.pairCode,
-                    packetDurationMs = prefs.packetDurationMs,
-                    channels = prefs.channels,
-                    autoGain = prefs.autoGain,
-                    echoCancel = prefs.echoCancel,
-                    noiseSuppress = prefs.noiseSuppress,
-                    inputDeviceId = prefs.inputDeviceId,
-                    codec = prefs.codec,
-                    opusBitrateKbps = prefs.opusBitrateKbps,
-                )
-                if (config.validateError() != null) {
-                    openMainActivity()
-                    return
-                }
-                StreamForegroundService.startStream(this, config)
-            } else {
-                StreamForegroundService.startAutoPairedStream(this)
-            }
-            updateTile(StreamForegroundService.currentStatus().copy(isStreaming = true, resolvingTarget = hasPaired))
-        } catch (error: Exception) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                error is ForegroundServiceStartNotAllowedException
-            ) {
-                openMainActivity()
-            } else {
-                openMainActivity()
-            }
+        if (isLocked) {
+            unlockAndRun { launchTileStartActivity() }
+        } else {
+            launchTileStartActivity()
         }
     }
 
-    private fun openMainActivity() {
-        val intent = Intent(this, MainActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+    private fun launchTileStartActivity() {
+        val intent = Intent(this, TileStartActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             val pi = PendingIntent.getActivity(
                 this,
-                0,
+                49001,
                 intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )

@@ -298,7 +298,19 @@ class StreamForegroundService : Service() {
         isStreaming.set(true)
 
         savePersistedConfig(this, config)
-        promoteForeground(config)
+        if (!tryPromoteForegroundNotification(buildNotification(config))) {
+            isStreaming.set(false)
+            activeConfig = null
+            currentConfig = null
+            activeTargetIp = ""
+            activeTargetName = ""
+            clearPersistedState(this)
+            lastError = getString(R.string.err_fgs_blocked)
+            StreamTileService.requestRefresh(this)
+            notifyStateChanged()
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         acquireWakeLock()
         acquireWifiLock()
         registerNetworkCallback()
@@ -339,7 +351,15 @@ class StreamForegroundService : Service() {
         startedAtMs = 0L
         isStreaming.set(true)
 
-        promoteForegroundNotification(buildConnectingNotification())
+        if (!tryPromoteForegroundNotification(buildConnectingNotification())) {
+            isStreaming.set(false)
+            resolvingTarget.set(false)
+            lastError = getString(R.string.err_fgs_blocked)
+            StreamTileService.requestRefresh(this)
+            notifyStateChanged()
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         StreamTileService.requestRefresh(this)
         notifyStateChanged()
 
@@ -567,22 +587,35 @@ class StreamForegroundService : Service() {
     }
 
     private fun promoteForeground(config: StreamConfig) {
-        promoteForegroundNotification(buildNotification(config))
+        tryPromoteForegroundNotification(buildNotification(config))
     }
 
-    private fun promoteForegroundNotification(notification: Notification) {
+    private fun tryPromoteForegroundNotification(notification: Notification): Boolean {
         val foregroundServiceType =
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
             } else {
                 0
             }
-        ServiceCompat.startForeground(
-            this,
-            NOTIFICATION_ID,
-            notification,
-            foregroundServiceType,
-        )
+        return try {
+            ServiceCompat.startForeground(
+                this,
+                NOTIFICATION_ID,
+                notification,
+                foregroundServiceType,
+            )
+            true
+        } catch (_: SecurityException) {
+            false
+        } catch (error: Exception) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                error is android.app.ForegroundServiceStartNotAllowedException
+            ) {
+                false
+            } else {
+                false
+            }
+        }
     }
 
     private fun buildConnectingNotification(): Notification {
