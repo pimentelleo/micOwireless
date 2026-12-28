@@ -123,6 +123,8 @@ export type Translation = {
   closeToTrayHint: string;
   autostartWindowsLabel: string;
   autostartWindowsHint: string;
+  autostartStoreHint: string;
+  openStartupSettings: string;
   startMinimizedLabel: string;
   startMinimizedHint: string;
 
@@ -320,6 +322,8 @@ const en: Translation = {
   closeToTrayHint: "Prevents accidentally dropping your mic during calls. Use Tray > Quit to exit.",
   autostartWindowsLabel: "Start with Windows",
   autostartWindowsHint: "Launches micOwireless Desktop automatically when you sign in.",
+  autostartStoreHint: "On Microsoft Store builds, Windows manages startup apps natively in Settings > Apps > Startup.",
+  openStartupSettings: "Windows Startup Settings",
   startMinimizedLabel: "Start minimized to tray on Windows sign-in",
   startMinimizedHint: "Runs silently in the background when launched via Windows autostart.",
 
@@ -533,6 +537,8 @@ const ptBR: Translation = {
   closeToTrayHint: "Evita derrubar o microfone em chamadas. Use Bandeja > Sair para encerrar.",
   autostartWindowsLabel: "Iniciar com o Windows",
   autostartWindowsHint: "Abre o micOwireless Desktop automaticamente ao fazer login.",
+  autostartStoreHint: "Na versão Microsoft Store, o Windows gerencia a inicialização nativamente em Configurações > Aplicativos > Inicialização.",
+  openStartupSettings: "Inicialização do Windows",
   startMinimizedLabel: "Iniciar minimizado na bandeja",
   startMinimizedHint: "Inicia discretamente em segundo plano quando aberto pelo Windows.",
 

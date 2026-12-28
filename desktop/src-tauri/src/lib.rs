@@ -33,7 +33,9 @@ const DEFAULT_PORT: u16 = 49_000;
 const VBCABLE_FALLBACK_URL: &str =
     "https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack46.zip";
 const SINGLE_INSTANCE_ADDR: &str = "127.0.0.1:49199";
+#[cfg(all(target_os = "windows", not(feature = "ms-store")))]
 const AUTOSTART_REG_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+#[cfg(all(target_os = "windows", not(feature = "ms-store")))]
 const AUTOSTART_VALUE_NAME: &str = "micOwireless Desktop";
 
 const PROTOCOL_NAME: &str = "mow2";
@@ -1334,7 +1336,7 @@ fn save_settings(
 
 #[tauri::command]
 fn get_autostart() -> Result<bool, String> {
-    #[cfg(target_os = "windows")]
+    #[cfg(all(target_os = "windows", not(feature = "ms-store")))]
     {
         use std::os::windows::process::CommandExt;
         use std::process::Command;
@@ -1347,7 +1349,7 @@ fn get_autostart() -> Result<bool, String> {
             .map_err(|error| format!("Could not query Windows autostart: {error}"))?;
         Ok(output.status.success())
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(any(not(target_os = "windows"), feature = "ms-store"))]
     {
         Ok(false)
     }
@@ -1355,7 +1357,7 @@ fn get_autostart() -> Result<bool, String> {
 
 #[tauri::command]
 fn set_autostart(enabled: bool) -> Result<bool, String> {
-    #[cfg(target_os = "windows")]
+    #[cfg(all(target_os = "windows", not(feature = "ms-store")))]
     {
         use std::os::windows::process::CommandExt;
         use std::process::Command;
@@ -1399,10 +1401,31 @@ fn set_autostart(enabled: bool) -> Result<bool, String> {
             Ok(false)
         }
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(any(not(target_os = "windows"), feature = "ms-store"))]
     {
         let _ = enabled;
         Ok(false)
+    }
+}
+
+#[tauri::command]
+fn open_windows_startup_settings() -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        use std::process::Command;
+
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        Command::new("cmd")
+            .args(["/C", "start", "", "ms-settings:startupapps"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|error| format!("Could not open Windows Startup Settings: {error}"))?;
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Err(String::from("Windows Startup Settings is only available on Windows."))
     }
 }
 
@@ -3283,6 +3306,7 @@ pub fn run() {
             check_virtual_audio,
             install_vb_cable,
             open_windows_sound_settings,
+            open_windows_startup_settings,
             load_settings,
             save_settings,
             get_autostart,

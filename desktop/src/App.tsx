@@ -843,6 +843,14 @@ function App() {
     }
   };
 
+  const handleOpenStartupSettings = async () => {
+    try {
+      await invoke("open_windows_startup_settings");
+    } catch (err) {
+      setError(String(err));
+    }
+  };
+
   const handleCopyPairCode = async () => {
     try {
       await navigator.clipboard.writeText(pairCode.trim());
@@ -1658,17 +1666,33 @@ function App() {
                         <small className="pref-hint">{t.closeToTrayHint}</small>
                       </div>
                     </label>
-                    <label className="switch-row">
-                      <input
-                        type="checkbox"
-                        checked={autostartEnabled}
-                        onChange={(event) => void handleAutostartToggle(event.currentTarget.checked)}
-                      />
-                      <div>
-                        <div className="pref-title">{t.autostartWindowsLabel}</div>
-                        <small className="pref-hint">{t.autostartWindowsHint}</small>
+                    {isStoreBuild ? (
+                      <div className="section-header-row" style={{ marginBottom: 10 }}>
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          <div className="pref-title">{t.autostartWindowsLabel}</div>
+                          <small className="pref-hint">{t.autostartStoreHint}</small>
+                        </div>
+                        <button
+                          type="button"
+                          className="compact-btn"
+                          onClick={() => void handleOpenStartupSettings()}
+                        >
+                          {t.openStartupSettings}
+                        </button>
                       </div>
-                    </label>
+                    ) : (
+                      <label className="switch-row">
+                        <input
+                          type="checkbox"
+                          checked={autostartEnabled}
+                          onChange={(event) => void handleAutostartToggle(event.currentTarget.checked)}
+                        />
+                        <div>
+                          <div className="pref-title">{t.autostartWindowsLabel}</div>
+                          <small className="pref-hint">{t.autostartWindowsHint}</small>
+                        </div>
+                      </label>
+                    )}
                     <label className="switch-row">
                       <input
                         type="checkbox"

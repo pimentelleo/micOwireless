@@ -1,0 +1,103 @@
+name: Build Microsoft Store MSIX
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "SemVer version X.Y.Z (leave blank to use latest git tag)"
+        required: false
+        default: ""
+      identity_name:
+        description: "Partner Center Package/Identity/Name (defaults to vars.MSSTORE_IDENTITY_NAME)"
+        required: false
+        default: ""
+      publisher:
+        description: "Partner Center Package/Identity/Publisher CN=... (defaults to vars.MSSTORE_PUBLISHER)"
+        required: false
+        default: ""
+      publisher_display_name:
+        description: "Partner Center PublisherDisplayName (defaults to vars.MSSTORE_PUBLISHER_DISPLAY_NAME)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  build-msix:
+    name: Build Store MSIX package
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust dependencies
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri
+
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: npm ci
+
+      - name: Resolve Store version and identity
+        id: meta
+        shell: pwsh
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_IDENTITY: ${{ inputs.identity_name }}
+          INPUT_PUBLISHER: ${{ inputs.publisher }}
+          INPUT_PUB_DISPLAY: ${{ inputs.publisher_display_name }}
+          VAR_IDENTITY: ${{ vars.MSSTORE_IDENTITY_NAME }}
+          VAR_PUBLISHER: ${{ vars.MSSTORE_PUBLISHER }}
+          VAR_PUB_DISPLAY: ${{ vars.MSSTORE_PUBLISHER_DISPLAY_NAME }}
+        run: |
+          $version = $env:INPUT_VERSION.Trim()
+          if ([string]::IsNullOrWhiteSpace($version)) {
+            $tag = (git tag --list 'v*' --sort=-version:refname | Select-Object -First 1)
+            if ([string]::IsNullOrWhiteSpace($tag)) {
+              $version = "0.1.0"
+            } else {
+              $version = $tag.Trim().TrimStart('v')
+            }
+          }
+          $identity = if (-not [string]::IsNullOrWhiteSpace($env:INPUT_IDENTITY)) { $env:INPUT_IDENTITY.Trim() } else { $env:VAR_IDENTITY.Trim() }
+          $publisher = if (-not [string]::IsNullOrWhiteSpace($env:INPUT_PUBLISHER)) { $env:INPUT_PUBLISHER.Trim() } else { $env:VAR_PUBLISHER.Trim() }
+          $pubDisplay = if (-not [string]::IsNullOrWhiteSpace($env:INPUT_PUB_DISPLAY)) { $env:INPUT_PUB_DISPLAY.Trim() } else { $env:VAR_PUB_DISPLAY.Trim() }
+
+          if ([string]::IsNullOrWhiteSpace($identity) -or [string]::IsNullOrWhiteSpace($publisher) -or [string]::IsNullOrWhiteSpace($pubDisplay)) {
+            throw "Missing Partner Center identity fields. Pass inputs or configure repository variables MSSTORE_IDENTITY_NAME, MSSTORE_PUBLISHER, and MSSTORE_PUBLISHER_DISPLAY_NAME."
+          }
+
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "identity=$identity" >> $env:GITHUB_OUTPUT
+          "publisher=$publisher" >> $env:GITHUB_OUTPUT
+          "pub_display=$pubDisplay" >> $env:GITHUB_OUTPUT
+
+      - name: Build Microsoft Store MSIX
+        shell: pwsh
+        run: |
+          .\desktop\msstore\build-msix.ps1 `
+            -Version "${{ steps.meta.outputs.version }}" `
+            -IdentityName "${{ steps.meta.outputs.identity }}" `
+            -Publisher "${{ steps.meta.outputs.publisher }}" `
+            -PublisherDisplayName "${{ steps.meta.outputs.pub_display }}"
+
+      - name: Upload MSIX artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: micOwireless-Desktop-${{ steps.meta.outputs.version }}-msstore-msix
+          path: desktop/msstore/out/*.msix
+          retention-days: 30
