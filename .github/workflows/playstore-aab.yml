@@ -1,0 +1,123 @@
+name: Build Google Play AAB
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "SemVer version X.Y.Z (leave blank to use latest git tag)"
+        required: false
+        default: ""
+      version_code:
+        description: "Optional integer versionCode (leave blank to derive from SemVer)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  build-aab:
+    name: Build signed Android App Bundle (AAB)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Resolve version and versionCode
+        id: meta
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_CODE: ${{ inputs.version_code }}
+        run: |
+          set -euo pipefail
+          version="${INPUT_VERSION#v}"
+          if [ -z "${version}" ]; then
+            latest_tag="$(git tag --list 'v*' --sort=-version:refname | head -n 1 || true)"
+            if [ -n "${latest_tag}" ]; then
+              version="${latest_tag#v}"
+            else
+              version="0.1.0"
+            fi
+          fi
+
+          if ! echo "${version}" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::Version must be in SemVer format X.Y.Z (got '${version}')."
+            exit 1
+          fi
+
+          code="${INPUT_CODE}"
+          if [ -z "${code}" ]; then
+            IFS='.' read -r major minor patch <<< "${version}"
+            code=$((10#${major} * 10000 + 10#${minor} * 100 + 10#${patch}))
+          fi
+
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${code}" >> "$GITHUB_OUTPUT"
+
+      - name: Run Android unit tests
+        working-directory: mobile
+        run: ./gradlew --no-daemon testDebugUnitTest
+
+      - name: Prepare Android release keystore
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for var in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [ -z "${!var:-}" ]; then
+              echo "::error::Missing required secret ${var}."
+              exit 1
+            fi
+          done
+          printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 --decode > "${RUNNER_TEMP}/micowireless-release.jks"
+
+      - name: Build signed release AAB
+        working-directory: mobile
+        env:
+          REQUIRE_RELEASE_SIGNING: "true"
+          ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/micowireless-release.jks
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: >-
+          ./gradlew --no-daemon bundleRelease
+          -PversionName="${{ steps.meta.outputs.version }}"
+          -PversionCode="${{ steps.meta.outputs.version_code }}"
+
+      - name: Rename and verify AAB signing certificate
+        shell: bash
+        run: |
+          set -euo pipefail
+          SRC="mobile/app/build/outputs/bundle/release/app-release.aab"
+          DST="mobile/app/build/outputs/bundle/release/micOwireless-mobile-v${{ steps.meta.outputs.version }}-playstore.aab"
+          cp "${SRC}" "${DST}"
+          CERT_INFO="$(jarsigner -verify -verbose -certs "${DST}" | head -n 40)"
+          echo "${CERT_INFO}"
+          if echo "${CERT_INFO}" | grep -qi "CN=Android Debug"; then
+            echo "::error::Release AAB is signed with the Android Debug certificate!"
+            exit 1
+          fi
+          ls -lh "${DST}"
+
+      - name: Upload Play Store AAB artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: micOwireless-mobile-v${{ steps.meta.outputs.version }}-playstore-aab
+          path: mobile/app/build/outputs/bundle/release/micOwireless-mobile-v${{ steps.meta.outputs.version }}-playstore.aab
+          retention-days: 30
